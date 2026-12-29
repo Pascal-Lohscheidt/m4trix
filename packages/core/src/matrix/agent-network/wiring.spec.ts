@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import type { EmitsOptions } from '../agent-builder.js';
 import { type AnyContextFold, ContextFold } from '../context/context-fold.js';
+import { defineProxyKind } from '../io/proxy-consumer.js';
 import { Tool } from '../tool.js';
 import {
   AgentNetwork,
@@ -457,14 +458,14 @@ describe('network wiring check', () => {
 
     test('events that may come from outside or from any agent are not reported', () => {
       const network = AgentNetwork.setup(
-        ({ mainChannel, createChannel, registerAgent, proxy }) => {
+        ({ mainChannel, createChannel, registerAgent }) => {
           mainChannel.events([start]);
           // Declared on a channel: it may be published there (e.g. with plane.publish).
           createChannel('notes').events([note]);
           // Fed by a receiving proxy: anything it accepts may arrive.
           createChannel('inbox')
             .events([answer])
-            .proxy(proxy.custom('queue', {}, 'inbound'));
+            .proxy(defineProxyKind('queue', { direction: 'inbound' }).onChannel());
           const anything: AnyAgent = {
             getId: () => 'custom-agent',
             invoke: async () => {},

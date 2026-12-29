@@ -301,22 +301,6 @@ const CASES: Case[] = [
     },
   },
   {
-    what: 'somebody waits outside for the answer to an event',
-    begin: async (held) => {
-      const app = await start([quick]);
-      const request = Go.makeBound({ ...ids, correlationId: 'mine' }, {});
-      const isAnswer = ({ name }: { name: string }): boolean => name === 'answer';
-      void Effect.runPromise(app.plane.publishAndAwait([], request, isAnswer));
-      void held.wait();
-      const api = app.expose(registerSSEStream());
-      return {
-        app,
-        events: ['go', 'answer'],
-        open: () => api.publish(Answer.make({}), { meta: ids }),
-      };
-    },
-  },
-  {
     what: 'the request it began in is still being looked at',
     begin: async ({ wait }) => {
       const app = await start([quick]);

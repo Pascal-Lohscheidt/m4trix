@@ -7,8 +7,8 @@ import {
   EventMetaSchema,
 } from '../agent-network/agent-network-event.js';
 import {
-  Proxy as ChannelProxy,
   channelHasProxy,
+  type ProxyDef,
   type ProxyDirection,
 } from '../agent-network/channel.js';
 import {
@@ -206,20 +206,20 @@ export type ProxyExposeContext<
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
   ) => SseProxyHandle;
   publish: (event: UnboundEvent | Envelope, opts?: PublishOptions) => Promise<boolean>;
-  withMeta: (meta: ProxyEventMeta, options?: ProxyPrincipalOptions) => BoundProxyPublisher;
+  withMeta: (meta: ProxyEventMeta, options?: ActingPrincipal) => BoundProxyPublisher;
   /**
    * Publishes an event that arrived over the proxy's wire, as `publish` of
    * `InteractiveProxyHandle` does, but its payload is the JSON form: it is decoded with the
    * event's schema, so agents get what an emit would give them. Rejects with `InvalidEventError`
    * for what does not match, in its `name` and `meta` as well. Of the `meta`, a client may say which
    * run and conversation the event is for and what it answers (`runId`, `contextId`,
-   * `correlationId`, `causationId`); anything else is dropped, and `principal` says whose it is (see
-   * `ProxyPrincipalOptions`).
+   * `correlationId`, `causationId`); anything else is dropped, and `principal` says whose it is, as in
+   * `PublishOptions`.
    */
   publishInbound: (
     envelope: Envelope,
     target?: 'main' | ChannelNameType,
-    options?: ProxyPrincipalOptions,
+    options?: ActingPrincipal,
   ) => Promise<boolean>;
   /**
    * Calls `handler` with every event published to the proxy's channel, in its JSON form, until
@@ -250,25 +250,22 @@ export type ProxyConsumer<TDeps extends DependencyLayerDef<string, unknown, S.Co
 export type PublishTarget = 'main' | 'channel';
 
 /**
- * Meta a proxy publish may set. The principal is not part of it (see `ProxyPrincipalOptions`), nor
+ * Meta a proxy publish may set. The principal is not part of it (see `PublishOptions`), nor
  * is the agent: an event from outside is from none.
  */
 export type ProxyEventMeta = Partial<Omit<EventMeta, 'principalId' | 'agentId'>>;
 
-export type ProxyPrincipalOptions = {
-  /**
-   * The principal the event is published for, as your own server code authenticated it. It is
-   * the only source of a proxy-published event's `principalId`: one found on the event or its
-   * meta is dropped, so a client relayed through a proxy cannot claim another principal. Without
-   * it the event is anonymous, and an event for a run of another principal is refused.
-   */
-  principal?: Principal;
-};
-
 export type PublishOptions = {
   target?: PublishTarget;
   meta?: ProxyEventMeta;
-} & ProxyPrincipalOptions;
+  /**
+   * The principal the event is published for, as your own server code authenticated it. It is
+   * the only source of the event's `principalId`: one found on the event or its meta is dropped,
+   * so a client relayed through a proxy cannot claim another principal. Without it the event is
+   * anonymous, and an event for a run of another principal is refused.
+   */
+  principal?: Principal;
+};
 
 /**
  * What `network.expose()` and `app.expose()` return, and a custom proxy builds. `cancel`, `reply`
@@ -292,7 +289,7 @@ export type InteractiveProxyHandle = ExposedAPI & {
    * this call; or it rejects with `ConversationBusyError` (see `whenBusy`).
    */
   publish(event: UnboundEvent | Envelope, opts?: PublishOptions): Promise<boolean>;
-  withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
+  withMeta(meta: ProxyEventMeta, options?: ActingPrincipal): BoundProxyPublisher;
   /**
    * Answers an agent's `ask`: `to` is the `meta` of the event it asked with, as the client got it
    * over its stream. Resolves `true` when an `ask` that still waited took it as its answer. Else
@@ -338,17 +335,29 @@ export function registerSSEStream<
   return { _tag: 'BuiltinProxyConsumer', kind: 'sse', options: ofAny };
 }
 
-export const ProxyConsumer = {
-  sse: registerSSEStream,
-};
-
+/**
+ * A way of your own to bring the events of a network to clients: WebSockets, a queue, tRPC.
+ * `onChannel(config)` goes into `.proxy(…)` of the channel it is for, and
+ * `register(options, expose)` into `network.expose(…)` or `app.expose(…)`: `expose` builds the
+ * handle out of the context it gets.
+ *
+ * ```ts
+ * const socket = defineProxyKind('socket');
+ * createChannel('client').proxy(socket.onChannel());
+ * app.expose(socket.register({ channel: 'client' }, (context) => context.createInteractiveStream({})));
+ * ```
+ */
 export function defineProxyKind<const K extends string>(
   kind: K,
   defaults?: { direction?: ProxyDirection },
 ) {
   return {
-    onChannel: (config: unknown = {}) =>
-      ChannelProxy.custom(kind, config, defaults?.direction ?? 'outbound'),
+    onChannel: (config: unknown = {}): ProxyDef => ({
+      _tag: 'ProxyDef',
+      kind,
+      config,
+      direction: defaults?.direction ?? 'outbound',
+    }),
     register<
       TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
       TOptions extends { channel?: ChannelNameType | string } = {
@@ -361,17 +370,6 @@ export function defineProxyKind<const K extends string>(
       return { _tag: 'CustomProxyConsumer', kind, options, expose };
     },
   };
-}
-
-export function registerCustomProxy<
-  TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never,
-  TOptions extends { channel?: ChannelNameType | string } = { channel?: ChannelNameType | string },
->(input: {
-  kind: string;
-  options: TOptions;
-  expose: (ctx: ProxyExposeContext<TDeps, TOptions>) => InteractiveProxyHandle;
-}): CustomProxyConsumer<TDeps, TOptions> {
-  return { _tag: 'CustomProxyConsumer', ...input };
 }
 
 export function resolveChannelsForProxyKind(

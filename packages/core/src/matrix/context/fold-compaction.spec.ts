@@ -618,11 +618,10 @@ describe('exports', () => {
         expect(entry).not.toHaveProperty(internal);
       }
     }
-    expectTypeOf<Root.FoldCannotCompact<'a'>>().toEqualTypeOf<FoldCannotCompact<'a'>>();
     expectTypeOf<Matrix.FoldCompact<ReturnType<typeof makeLog>>>().toEqualTypeOf<
       FoldCompact<ReturnType<typeof makeLog>>
     >();
-    // The runtime's compacting reader is internal; the public `FoldReader` only reads.
+    // The runtime's compacting reader is internal; the `FoldReader` of an agent only reads.
     // @ts-expect-error not exported
     expectTypeOf<Root.CompactingFoldReader>();
     // @ts-expect-error not exported

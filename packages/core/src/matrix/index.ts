@@ -8,26 +8,22 @@ export type { AgentBuilder, EmitPayload, EmitsOptions, EventEnvelope } from './a
 export {
   type AgentBinding,
   AgentNetwork,
-  AgentNetworkBuilder,
+  type AgentNetworkBuilder,
   type AgentNetworkSetupContext,
   type AgentNetworkSetupOptions,
   type AnyAgent,
   type RegistrableAgent,
-  type RunTerminalEvent,
 } from './agent-network/agent-network.js';
 export {
   AgentNetworkEvent,
   type AgentNetworkEventDef,
   type AgentNetworkEventOptions,
-  type EnvelopeLike,
   type EventMeta,
-  EventMetaSchema,
   S,
 } from './agent-network/agent-network-event.js';
 export {
   ChannelName,
-  ConfiguredChannel,
-  Proxy,
+  type ConfiguredChannel,
   type ProxyDef,
   type ProxyDirection,
 } from './agent-network/channel.js';
@@ -73,20 +69,10 @@ export {
   type ChildRunResult,
   type ChildStartedEnvelope,
   type ChildStartedPayload,
-  DEFAULT_RECONNECT_WINDOW,
-  DEFAULT_RUN_IDLE_TIMEOUT,
-  DEFAULT_RUN_LIMITS,
-  DEFAULT_RUN_MAX_DEPTH,
-  DEFAULT_RUN_MAX_DURATION,
-  DEFAULT_RUN_MAX_EVENTS,
-  DEFAULT_RUN_MAX_RUNS,
-  isReservedEventName,
   isRunEndEnvelope,
   isRunLifecycleEnvelope,
   NetworkStoreError,
-  RESERVED_EVENT_PREFIX,
   ReservedEventNameError,
-  type ResolvedRunLimits,
   RunAbandonedError,
   type RunCancelledEnvelope,
   RunCancelledError,
@@ -100,7 +86,6 @@ export {
   type RunFailedPayload,
   type RunLifecycleEnvelope,
   RunLifecycleEvent,
-  type RunLifecycleEventName,
   RunLimitExceededError,
   type RunLimitName,
   type RunLimitOptions,
@@ -142,17 +127,13 @@ export {
   type StoredEvent,
 } from './agent-network/stores/agent-network-store.js';
 export {
-  DEFAULT_STORE_TIMEOUT,
   StoreTimeoutError,
 } from './agent-network/stores/bounded-store.js';
 export {
   createInMemoryNetworkStore,
-  DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS,
-  DEFAULT_IN_MEMORY_STORE_TTL,
   type InMemoryNetworkStoreOptions,
 } from './agent-network/stores/inmemory-network-store.js';
 export {
-  DEFAULT_POSTGRES_SCHEMA,
   postgresStoreSchema,
 } from './agent-network/stores/postgres-schema.js';
 export {
@@ -222,9 +203,7 @@ export {
   UserMessage,
 } from './chat/events.js';
 export { type ModelMessagesOptions, modelMessages } from './chat/model-messages.js';
-export type { StoredChat } from './chat/stored-chat.js';
 export { inputOf } from './chat/typed-parts.js';
-export { consoleTracer, consoleTracerLayer } from './console-tracer.js';
 export {
   type AnyContextFold,
   ContextFold,
@@ -233,17 +212,11 @@ export {
   ContextFoldDefinitionError,
   type ContextFoldOptions,
   type DeepReadonly,
-  type DuplicateFoldHandler,
   type FoldReadStateOf,
   type FoldScope,
   type FoldStateOf,
-  type InvalidFoldName,
-  type UnhandledFoldEvent,
-  type ValidFoldName,
 } from './context/context-fold.js';
 export {
-  DEFAULT_FOLD_CACHE_MAX_ENTRIES,
-  DEFAULT_FOLD_CACHE_TTL,
   type FoldCacheOptions,
 } from './context/fold-cache.js';
 export {
@@ -252,12 +225,10 @@ export {
   type FoldCheckpointPayload,
   FoldCompactionError,
   type FoldCompactionErrorReason,
-  foldCheckpointEventName,
   isFoldCheckpointEvent,
 } from './context/fold-checkpoint.js';
 export type {
   FoldAccessor,
-  FoldCannotCompact,
   FoldCompact,
   FoldCompactFn,
   SegmentedCompactInput,
@@ -266,28 +237,19 @@ export type {
   SegmentedFoldCompact,
 } from './context/fold-compaction.js';
 export type {
-  DuplicateFoldName,
   FoldAccessors,
-  FoldReader,
-  UniqueFolds,
 } from './context/fold-reader.js';
 export {
   type AnySegmentedFold,
   type AnySegmentedState,
-  type InvalidSegmentTag,
-  type KindNeedsSegmentTag,
   type Segment,
   type SegmentAttachOptions,
-  type SegmentDataOf,
   type SegmentDataOfKind,
   SegmentedFold,
   type SegmentedFoldOptions,
   type SegmentedState,
   type SegmentKindOf,
-  type SegmentOf,
   type SegmentTagOf,
-  type SummaryOf,
-  type ValidSegmentTag,
 } from './context/segmented-fold.js';
 export {
   ContextStrategy,
@@ -305,7 +267,6 @@ export {
   type SegmentedContextView,
   type SegmentedViewOptions,
   type StateViewOptions,
-  type ViewNeedsMeasure,
   type ViewReadOptions,
   type ViewResult,
   type ViewSplit,
@@ -315,11 +276,9 @@ export {
   DependencyLayer,
   type DependencyLayerDef,
   type DependencyLayerInstance,
-  DependencyLayerInstanceTypeId,
   type DependencyLayerValue,
-  isDependencyLayerInstance,
   type LayerInstancesFromDeps,
-  LayerName,
+  type LayerName,
   type LayersFromDeps,
 } from './dependency-layer.js';
 export type { AgentInbox } from './inbox.js';
@@ -333,21 +292,15 @@ export {
   defineProxyKind,
   ExposeAuthError,
   ExposeConversationNotFoundError,
-  type ExposeConversationNotFoundErrorBody,
   ExposeCrossOriginError,
-  type ExposeCrossOriginErrorBody,
   type ExposedAPI,
   type ExposedAPISource,
   type ExposedStream,
   ExposeNotAcceptableError,
-  type ExposeNotAcceptableErrorBody,
   ExposePayloadTooLargeError,
-  type ExposePayloadTooLargeErrorBody,
   type ExposeRequest,
   ExposeRunNotFoundError,
-  type ExposeRunNotFoundErrorBody,
   ExposeValidationError,
-  type ExposeValidationErrorBody,
   ExpressEndpoint,
   type ExpressEndpointOptions,
   type ExpressHandler,
@@ -360,13 +313,11 @@ export {
   formatSSE,
   type InteractiveProxyHandle,
   type OnRequestContext,
-  ProxyConsumer,
+  type ProxyConsumer,
   type ProxyEventMeta,
   type ProxyExposeContext,
-  type ProxyPrincipalOptions,
   type PublishOptions,
   type PublishTarget,
-  registerCustomProxy,
   registerSSEStream,
   type SentEvent,
   SSE_HEARTBEAT,
@@ -398,8 +349,6 @@ export {
 export { LoopAgentOutputError, outputOf } from './loop-agent/typed-answer.js';
 export type {
   NetworkMetric,
-  NetworkMetricHandler,
-  NetworkMetricName,
   RunMetricStatus,
 } from './metrics.js';
 export { type AiSdkModelOptions, type AiSdkStreamText, aiSdkModel } from './model/ai-sdk-model.js';
@@ -432,7 +381,7 @@ export { type ModelRetry, type ModelRetryOptions, withFallback, withRetry } from
 export type { OnceControls, OnceFn } from './once.js';
 export type { Principal } from './principal.js';
 export {
-  AgentToolCollection,
+  type AgentToolCollection,
   type AnyToolDefinition,
   type BoundTool,
   type CallableTool,
@@ -446,7 +395,6 @@ export {
   type ToolExecuteOptions,
   type ToolExecutionContext,
   type ToolRetryOptions,
-  type ToolRunControls,
   type ToolSchema,
 } from './tool.js';
 export {

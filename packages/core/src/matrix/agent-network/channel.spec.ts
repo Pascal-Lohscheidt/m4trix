@@ -1,7 +1,8 @@
 import { Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
+import { defineProxyKind } from '../io/proxy-consumer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { ChannelName, Proxy as ChannelProxy, ConfiguredChannel } from './channel.js';
+import { ChannelName, ConfiguredChannel, channelProxies } from './channel.js';
 
 describe('Channel', () => {
   describe('ChannelName (branded, kebab-case)', () => {
@@ -38,7 +39,7 @@ describe('Channel', () => {
 
     test('.proxy() attaches a proxy definition', () => {
       const ch = new ConfiguredChannel(ChannelName('main')).proxy(
-        ChannelProxy.custom('queue', { topic: 'my-topic' }),
+        defineProxyKind('queue').onChannel({ topic: 'my-topic' }),
       );
 
       expect(ch.getProxies()).toEqual([
@@ -53,8 +54,8 @@ describe('Channel', () => {
 
     test('.proxy() sets multiple proxies', () => {
       const ch = new ConfiguredChannel(ChannelName('main')).proxy(
-        ChannelProxy.sse(),
-        ChannelProxy.custom('queue', { topic: 'events' }),
+        channelProxies.sse(),
+        defineProxyKind('queue').onChannel({ topic: 'events' }),
       );
 
       expect(ch.getProxies()).toHaveLength(2);
@@ -65,7 +66,7 @@ describe('Channel', () => {
     test('builder methods are chainable', () => {
       const evt = AgentNetworkEvent.of('evt', S.String);
 
-      const ch = new ConfiguredChannel(ChannelName('main')).events([evt]).proxy(ChannelProxy.sse());
+      const ch = new ConfiguredChannel(ChannelName('main')).events([evt]).proxy(channelProxies.sse());
 
       expect(ch.getEvents()).toHaveLength(1);
       expect(ch.getProxies()[0]?.kind).toBe('sse');
@@ -80,14 +81,14 @@ describe('Channel', () => {
   });
 
   describe('Proxy', () => {
-    test('offers only sse and custom (Kafka / Socket.IO are not built in)', () => {
-      expect(Object.keys(ChannelProxy).sort()).toEqual(['custom', 'sse']);
-      expectTypeOf(ChannelProxy).not.toHaveProperty('kafka');
-      expectTypeOf(ChannelProxy).not.toHaveProperty('socketIo');
+    test('offers only sse (other kinds are declared with defineProxyKind)', () => {
+      expect(Object.keys(channelProxies)).toEqual(['sse']);
+      expectTypeOf(channelProxies).not.toHaveProperty('kafka');
+      expectTypeOf(channelProxies).not.toHaveProperty('socketIo');
     });
 
-    test('Proxy.sse creates an sse proxy definition', () => {
-      const s = ChannelProxy.sse();
+    test('proxy.sse creates an sse proxy definition', () => {
+      const s = channelProxies.sse();
 
       expect(s).toEqual({
         _tag: 'ProxyDef',
@@ -97,14 +98,15 @@ describe('Channel', () => {
       });
     });
 
-    test('Proxy.custom creates a proxy definition of any kind and direction', () => {
-      expect(ChannelProxy.custom('socket-io', { namespace: '/agent' }, 'bidirectional')).toEqual({
+    test('defineProxyKind creates a proxy definition of any kind and direction', () => {
+      const socketIo = defineProxyKind('socket-io', { direction: 'bidirectional' });
+      expect(socketIo.onChannel({ namespace: '/agent' })).toEqual({
         _tag: 'ProxyDef',
         kind: 'socket-io',
         config: { namespace: '/agent' },
         direction: 'bidirectional',
       });
-      expect(ChannelProxy.custom('queue')).toEqual({
+      expect(defineProxyKind('queue').onChannel()).toEqual({
         _tag: 'ProxyDef',
         kind: 'queue',
         config: {},

@@ -135,7 +135,7 @@ export class AskFailedError extends Error {
   }
 }
 
-/** An `ask` with a `timeout` (or `plane.publishAndAwait`) got no answer in time. */
+/** An `ask` with a `timeout` got no answer in time. */
 export class AskTimeoutError extends Error {
   readonly _tag = 'AskTimeoutError' as const;
 

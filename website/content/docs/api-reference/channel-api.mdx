@@ -36,9 +36,9 @@ Opens the channel to the outside:
 | Proxy | |
 |------|-------------|
 | `proxy.sse()` | Clients can get the events as [server-sent events](io-adapters.md) |
-| `proxy.custom(kind, config?, direction?)` | For a [proxy of your own](io-adapters.md#custom-proxies) |
+| `defineProxyKind(kind).onChannel(config?)` | For a [proxy of your own](io-adapters.md#custom-proxies) |
 
-`proxy` comes with the setup function, and is also exported as `Proxy`. It only marks the channel. What opens it is [`expose`](io-adapters.md).
+`proxy` comes with the setup function. It only marks the channel. What opens it is [`expose`](io-adapters.md).
 
 ## Reading a channel
 

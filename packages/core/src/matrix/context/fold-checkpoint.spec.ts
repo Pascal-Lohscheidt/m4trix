@@ -210,7 +210,7 @@ describe('restoreFoldCheckpoint', () => {
 describe('exports', () => {
   test('the helpers and types are public on both entry points', () => {
     for (const entry of [root, matrix]) {
-      expect(entry.foldCheckpointEventName).toBe(foldCheckpointEventName);
+      expect(entry).not.toHaveProperty('foldCheckpointEventName');
       expect(entry.isFoldCheckpointEvent).toBe(isFoldCheckpointEvent);
     }
     expectTypeOf<Root.FoldCheckpointPayload>().toEqualTypeOf<FoldCheckpointPayload>();

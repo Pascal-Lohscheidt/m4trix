@@ -2,7 +2,6 @@ import { Effect, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
-import { Proxy as ChannelProxy } from '../agent-network/channel.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { type EventPlane, inspectRun } from '../agent-network/event-plane.js';
 import { ReservedEventNameError } from '../agent-network/run-lifecycle.js';
@@ -76,8 +75,8 @@ describe('proxy consumer', () => {
   });
 
   test('explicit channel without matching proxy throws', () => {
-    const network = AgentNetwork.setup(({ createChannel, proxy }) => {
-      createChannel('client').proxy(proxy.custom('queue', { topic: 'events' }));
+    const network = AgentNetwork.setup(({ createChannel }) => {
+      createChannel('client').proxy(defineProxyKind('queue').onChannel({ topic: 'events' }));
     });
 
     expect(() => resolveChannelsForProxyKind(network, 'sse', 'client')).toThrow(
@@ -145,7 +144,7 @@ describe('proxy consumer', () => {
     const trpcStream = defineProxyKind('trpc-stream');
     const network = AgentNetwork.setup(({ createChannel }) => {
       createChannel('client').proxy(trpcStream.onChannel());
-      createChannel('events').proxy(ChannelProxy.custom('queue', { topic: 'events' }));
+      createChannel('events').proxy(defineProxyKind('queue').onChannel({ topic: 'events' }));
     });
 
     expect(resolveChannelsForProxyKind(network, 'trpc-stream')).toEqual(['client']);

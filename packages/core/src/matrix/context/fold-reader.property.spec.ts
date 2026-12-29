@@ -14,7 +14,8 @@
  */
 import { Result } from 'effect';
 import { describe, expect, test } from 'vitest';
-import { AgentNetworkEvent, type EnvelopeLike, S } from '../agent-network/agent-network-event.js';
+import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { createEventHistory } from '../agent-network/history.js';
 import type {
   AgentNetworkStore,
@@ -165,7 +166,7 @@ async function runSeed(seed: number, variant: Variant): Promise<void> {
     const roll = random();
     if (roll < 0.35) {
       // Stored as the runtime stores it: the payload encoded with the event's schema.
-      const event: EnvelopeLike =
+      const event: Envelope =
         random() < 0.5
           ? UserPrompt.makeBound(meta(), { text: `${ids}` })
           : { name: 'reply', meta: meta(), payload: { text: `${ids}`, n: `${ids}` } };

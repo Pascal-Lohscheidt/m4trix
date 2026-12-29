@@ -14,7 +14,7 @@ import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer
 import {
   type InteractiveProxyHandle,
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
 } from './proxy-consumer.js';
 
@@ -96,13 +96,9 @@ const readToTheEnd = async (stream: AsyncIterable<unknown>): Promise<boolean> =>
 function proxyOf(app: App): ProxyExposeContext<never, { channel?: string }> {
   let context!: ProxyExposeContext<never, { channel?: string }>;
   app.expose(
-    registerCustomProxy({
-      kind: 'sse',
-      options: {},
-      expose: (ctx) => {
-        context = ctx;
-        return {} as InteractiveProxyHandle;
-      },
+    defineProxyKind('sse').register({}, (ctx) => {
+      context = ctx;
+      return {} as InteractiveProxyHandle;
     }),
   );
   return context;

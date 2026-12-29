@@ -30,7 +30,7 @@ import {
   noopNetworkTracer,
 } from '../tracing/network-tracer.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
-import { ChannelName, Proxy as ChannelProxy, ConfiguredChannel } from './channel.js';
+import { ChannelName, type ChannelProxies, ConfiguredChannel, channelProxies } from './channel.js';
 import type { Envelope } from './envelope.js';
 import type { EventTransport } from './event-transport.js';
 import { assertId } from './given-ids.js';
@@ -285,7 +285,7 @@ export type AgentNetworkSetupContext = {
    */
   createChannel: (name: string) => ConfiguredChannel;
   /** What `.proxy(…)` of a channel takes: `proxy.sse()` lets clients read it. */
-  proxy: typeof ChannelProxy;
+  proxy: ChannelProxies;
   /**
    * Adds an agent; chain `.subscribe(channel)` and `.publishTo(channel)` on what it returns. An
    * agent with `.params(schema)` is registered as `agent.produce(params)`. Throws for a name the
@@ -459,7 +459,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
     return {
       mainChannel,
       createChannel: (name: string) => this.addChannel(name),
-      proxy: ChannelProxy,
+      proxy: channelProxies,
       registerAgent: (agent) => this.registerAgentInternal(agent),
       endsOn: (event, when) => {
         this._terminalEvents.push({

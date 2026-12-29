@@ -18,7 +18,6 @@ import type { InvalidEventError } from '../validation.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { EventPlane } from './event-plane.js';
-import type { AskTimeoutError } from './replies.js';
 import type { ConversationBusyError } from './run-errors.js';
 import { ReservedEventNameError, RunLifecycleEvent } from './run-lifecycle.js';
 import type { NonJsonPayloadError } from './stored-payload.js';
@@ -97,10 +96,10 @@ describe('reserved m4trix: names are refused on external publishes', () => {
     expect((await store.readRun(key, 'evil')).length).toBe(0);
   });
 
-  test('publishToChannels and publishAndAwait fail too: a forged run end reaches no one', async () => {
+  test('publishToChannels fails too: a forged run end reaches no one', async () => {
     const { network } = logNetwork();
 
-    const { results, seen, outcome } = await Effect.runPromise(
+    const { result, seen, outcome } = await Effect.runPromise(
       Effect.gen(function* () {
         const { plane } = yield* network.startScoped();
         const queue = yield* plane.subscribe(main);
@@ -110,19 +109,13 @@ describe('reserved m4trix: names are refused on external publishes', () => {
           meta: { runId: 'run-1', contextId: 'ctx-1' },
           payload: { reason: 'agent', agentId: 'nobody' },
         };
-        const results: Array<Result.Result<unknown, unknown>> = [
-          yield* Effect.result(plane.publishToChannels(channels, runEnd)),
-          yield* Effect.result(plane.publishAndAwait(channels, runEnd, () => true)),
-        ];
+        const result = yield* Effect.result(plane.publishToChannels(channels, runEnd));
         const seen = (yield* Queue.clear(queue)).map((e) => e.name);
-        return { results, seen, outcome: plane.getRunOutcome('run-1') };
+        return { result, seen, outcome: plane.getRunOutcome('run-1') };
       }).pipe(Effect.scoped),
     );
 
-    expect(results.map((result) => Result.isFailure(result) && result.failure)).toEqual([
-      expect.any(ReservedEventNameError),
-      expect.any(ReservedEventNameError),
-    ]);
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ReservedEventNameError);
     expect(seen).toEqual([]);
     expect(outcome).toBeUndefined();
   });
@@ -164,9 +157,6 @@ describe('reserved m4trix: names are refused on external publishes', () => {
     >();
     expectTypeOf<ReturnType<EventPlane['publishToChannels']>>().toEqualTypeOf<
       Effect.Effect<boolean, Refused>
-    >();
-    expectTypeOf<ReturnType<EventPlane['publishAndAwait']>>().toEqualTypeOf<
-      Effect.Effect<Root.Envelope, AskTimeoutError | Refused>
     >();
     expectTypeOf<Root.ReservedEventNameError>().toEqualTypeOf<ReservedEventNameError>();
     for (const entry of [root, matrix])

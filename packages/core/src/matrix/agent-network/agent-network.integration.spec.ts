@@ -1,7 +1,7 @@
 import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, test, vitest } from 'vitest';
 import { Agent } from '../agent.js';
-import { registerSSEStream } from '../io/proxy-consumer.js';
+import { defineProxyKind, registerSSEStream } from '../io/proxy-consumer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -727,7 +727,7 @@ describe('AgentNetwork integration', () => {
       const network = AgentNetwork.setup(({ createChannel, proxy }) => {
         createChannel('out')
           .proxy(proxy.sse())
-          .proxy(proxy.custom('queue', { topic: 'events' }));
+          .proxy(defineProxyKind('queue').onChannel({ topic: 'events' }));
       });
 
       const program = Effect.gen(function* () {

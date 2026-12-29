@@ -5,7 +5,6 @@ import { registerSSEStream } from '../io/proxy-consumer.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import type { ConfiguredChannel } from './channel.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import type { RunMeta } from './envelope.js';
 import { createInMemoryTransport } from './event-transport.js';
@@ -138,10 +137,9 @@ function createNetwork(random: Random) {
       emit(Work.make({ job }));
     });
   const memory = createInMemoryTransport();
-  let main: ConfiguredChannel | undefined;
   const network = AgentNetwork.setup(
     ({ mainChannel, proxy, registerAgent }) => {
-      main = mainChannel.proxy(proxy.sse());
+      mainChannel.proxy(proxy.sse());
       registerAgent(worker).subscribe(mainChannel).publishTo(mainChannel);
       registerAgent(told).subscribe(mainChannel).publishTo(mainChannel);
     },
@@ -166,7 +164,7 @@ function createNetwork(random: Random) {
       },
     },
   );
-  return { network, log, farewells, main: main as ConfiguredChannel };
+  return { network, log, farewells };
 }
 
 const SEEDS = [1, 2, 3, 5, 8, 13, 21, 34];
@@ -190,7 +188,7 @@ describe('random runs that nobody ends', () => {
 
   test.each(SEEDS)('are complete once all is done, and not before (seed %i)', async (seed) => {
     const random = randomFrom(seed);
-    const { network, log, main } = createNetwork(random);
+    const { network, log } = createNetwork(random);
     const app = await network.start({ mailboxCapacity: random.oneOf([1, 2, 16]) });
     const { plane } = app;
     const api = app.expose(registerSSEStream());
@@ -202,30 +200,10 @@ describe('random runs that nobody ends', () => {
       for (let i = own.upTo(4); i > 0; i--) {
         await sleep(own.upTo(8));
         const job = drawJob(own, `${runId}, outside ${i}`, LEVELS - 1);
-        if (own.chance(0.7)) {
-          const isTaken = await api.publish(Work.make({ job }), { meta });
-          if (isTaken) {
-            taken++;
-            log.push({ what: 'given', runId, id: job.id });
-          }
-          continue;
-        }
-        const request = Asked.makeBound({ ...meta, correlationId: job.id }, { job });
-        const answer = plane.publishAndAwait(
-          [main],
-          request,
-          ({ name, meta: { correlationId } }) => name === 'answered' && correlationId === job.id,
-          { timeout: 100 },
-        );
-        const isAnswered = await Effect.runPromise(answer).then(
-          () => true,
-          () => false,
-        );
-        if (!isAnswered) continue;
-        // Who waited for the answer is in time with what follows from it.
-        const next = simple(`${job.id}, then`);
-        expect(await api.publish(Work.make({ job: next }), { meta })).toBe(true);
-        log.push({ what: 'given', runId, id: next.id });
+        const event = own.chance(0.7) ? Work.make({ job }) : Asked.make({ job });
+        if (!(await api.publish(event, { meta }))) continue;
+        taken++;
+        log.push({ what: 'given', runId, id: job.id });
       }
     };
 

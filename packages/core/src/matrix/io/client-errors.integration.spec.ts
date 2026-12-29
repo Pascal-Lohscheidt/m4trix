@@ -13,7 +13,7 @@ import { pipeSSE } from './adapters/sse-writer.js';
 import type { ClientFailure } from './client-errors.js';
 import {
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
   type SseProxyConsumerOptions,
 } from './proxy-consumer.js';
@@ -254,13 +254,9 @@ test('the store, the outcome, the events of the handle and proxies keep the mess
   const until = new AbortController();
   let outbound: Promise<void> | undefined;
   app.expose(
-    registerCustomProxy({
-      kind: 'sse',
-      options: {},
-      expose: (ctx: ProxyExposeContext<never, { channel?: string }>) => {
-        outbound = ctx.subscribeOutbound((event) => void sent.push(event), until.signal);
-        return ctx.createInteractiveStream({});
-      },
+    defineProxyKind('sse').register({}, (ctx: ProxyExposeContext<never, { channel?: string }>) => {
+      outbound = ctx.subscribeOutbound((event) => void sent.push(event), until.signal);
+      return ctx.createInteractiveStream({});
     }),
   );
   const run = await app.start(Go.make({ how: 'throw' }));

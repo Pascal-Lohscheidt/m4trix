@@ -18,7 +18,6 @@ import { ExpressEndpoint, type ExpressResponse } from './adapters/express-endpoi
 import { FetchEndpoint, type FetchHandler } from './adapters/fetch-endpoint.js';
 import {
   ExposePayloadTooLargeError,
-  type ExposePayloadTooLargeErrorBody,
 } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 
@@ -358,7 +357,10 @@ describe('maxBodyBytes', () => {
     expectTypeOf<SseProxyConsumerOptions['maxBodyBytes']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<ChatEndpointOptions['maxBodyBytes']>().toEqualTypeOf<number | undefined>();
     const error = new ExposePayloadTooLargeError(5);
-    expectTypeOf(error.toJSON()).toEqualTypeOf<ExposePayloadTooLargeErrorBody>();
+    expectTypeOf(error.toJSON()).toEqualTypeOf<{
+      readonly error: 'payload_too_large';
+      readonly maxBodyBytes: number;
+    }>();
     expect(error).toMatchObject({
       status: 413,
       maxBodyBytes: 5,

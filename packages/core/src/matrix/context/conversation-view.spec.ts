@@ -6,7 +6,7 @@
  * reject).
  */
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import type { EnvelopeLike } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
 import type { FoldStateOf } from './context-fold.js';
 import { type Segment, SegmentedFold } from './segmented-fold.js';
@@ -143,14 +143,14 @@ function expectEveryToolCallAnswered(messages: ChatMessage[]) {
 
 const event = (
   runId: string,
-  def: { makeBound(meta: { runId: string; contextId: string }, payload: never): EnvelopeLike },
+  def: { makeBound(meta: { runId: string; contextId: string }, payload: never): Envelope },
   payload: unknown,
 ) => def.makeBound({ runId, contextId: 'chat-1' }, payload as never);
 
 const bigOutput = (file: string) => `// ${file}\n${'const line = 1;\n'.repeat(60)}`;
 
 /** Turn 1 reads two files and answers; turn 2 is in progress (one step, its result). */
-const history: EnvelopeLike[] = [
+const history: Envelope[] = [
   event('run-1', UserPrompt, { text: 'What do a.ts and b.ts export?' }),
   event('run-1', ModelStep, {
     stepId: 'step-1',

@@ -8,8 +8,6 @@ import { Tool } from '../tool.js';
 import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import type { ConfiguredChannel } from './channel.js';
-import type { Envelope } from './envelope.js';
 import { createInMemoryTransport, type EventTransport } from './event-transport.js';
 import { FAKED } from './fake-clock.spec-helper.js';
 import { inspectEventPlane } from './plane-internals.js';
@@ -95,10 +93,9 @@ async function start(
   const log = (message: string, data?: unknown): void => {
     logged.push(data instanceof Error ? `${message} ${data.message}` : message);
   };
-  let main: ConfiguredChannel | undefined;
   const network = AgentNetwork.setup(
     (ctx) => {
-      main = ctx.mainChannel.proxy(ctx.proxy.sse());
+      ctx.mainChannel.proxy(ctx.proxy.sse());
       for (const agent of agents) {
         ctx.registerAgent(agent).subscribe(ctx.mainChannel).publishTo(ctx.mainChannel);
       }
@@ -112,7 +109,7 @@ async function start(
   );
   const app = await network.start(timeouts);
   apps.push(app);
-  return { app, network, logged, main: main as ConfiguredChannel };
+  return { app, network, logged };
 }
 
 const storedOf = async (app: RunningNetwork, of: { runId: string; contextId: string } = ids) =>
@@ -482,37 +479,20 @@ describe('nothing comes of last words', () => {
       .logic(async ({ triggerEvent }) => {
         heard.push(triggerEvent.name);
       });
-    const { app, main } = await start([lastReport, listener], {
+    const { app } = await start([lastReport, listener], {
       endsOn: Report,
       transport: createTransport(),
     });
     const running = app.run(Go.make({}), { ...ids, until: Report });
     const failed = running.catch((error: unknown) => error);
     await vi.waitFor(async () => expect(await storedOf(app)).toContain('begun'));
-    const answers: Envelope[] = [];
-    const waiting = Effect.runPromise(
-      app.plane.publishAndAwait(
-        [main],
-        Heard.makeBound(ids, {}),
-        ({ name, payload }) => {
-          return name === 'report' && (payload as { text: string }).text === 'so far';
-        },
-        { timeout: 50 },
-      ),
-    ).then(
-      (answer) => answers.push(answer),
-      () => {},
-    );
-    await vi.waitFor(async () => expect(await storedOf(app)).toContain('heard'));
 
     expect(await app.cancel('r')).toBe(true);
-    await waiting;
 
     expect(await failed).toBeInstanceOf(RunEndedError);
     expect(await failed).toMatchObject({ outcome: { status: 'cancelled' } });
-    expect(answers).toEqual([]);
     expect(heard).toEqual([]);
-    expect(await storedOf(app)).toEqual(['go', 'begun', 'heard', 'report', cancelled]);
+    expect(await storedOf(app)).toEqual(['go', 'begun', 'report', cancelled]);
   });
 
   test('they begin no ask and no run, and neither complete nor fail the run', async () => {

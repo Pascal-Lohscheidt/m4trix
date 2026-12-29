@@ -8,7 +8,7 @@ import type { Envelope } from './agent-network/event-plane.js';
 import { RunLifecycleEvent } from './agent-network/run-lifecycle.js';
 import type { AgentNetworkStore } from './agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './agent-network/stores/inmemory-network-store.js';
-import type { NetworkMetric, NetworkMetricName } from './index.js';
+import type { NetworkMetric } from './index.js';
 import { registerSSEStream } from './io/proxy-consumer.js';
 import type { ExposedStream } from './io/types.js';
 
@@ -58,7 +58,7 @@ function metricsNetwork(
 
 const worker = () => Agent.of('worker').listensTo([start]).emits([step, tick, answer]);
 
-const byName = <N extends NetworkMetricName>(metrics: NetworkMetric[], name: N) =>
+const byName = <N extends NetworkMetric['name']>(metrics: NetworkMetric[], name: N) =>
   metrics.filter((m): m is Extract<NetworkMetric, { name: N }> => m.name === name);
 
 describe('metrics hook (onMetric)', () => {
@@ -315,7 +315,7 @@ describe('metrics hook (onMetric)', () => {
   });
 
   test('types', () => {
-    expectTypeOf<NetworkMetricName>().toEqualTypeOf<
+    expectTypeOf<NetworkMetric['name']>().toEqualTypeOf<
       | 'm4trix.run.duration_ms'
       | 'm4trix.run.wait.duration_ms'
       | 'm4trix.run.events'

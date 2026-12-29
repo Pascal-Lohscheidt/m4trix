@@ -1,10 +1,9 @@
-import { Effect, Schema as S } from 'effect';
+import { Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
 import { describe, expect, test } from 'vitest';
 import { Agent } from './agent.js';
 import { AgentNetwork } from './agent-network/agent-network.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
-import { createEventPlane } from './agent-network/event-plane.js';
 import { createInMemoryNetworkStore } from './agent-network/stores/inmemory-network-store.js';
 import { assertDuration, millisOf, toMillis } from './duration.js';
 import { FetchEndpoint } from './io/adapters/fetch-endpoint.js';
@@ -86,14 +85,6 @@ describe('NaN is no duration', () => {
     // Nothing was asked.
     for await (const { name } of run.events()) expect(name).not.toBe('yes');
     await app.stop();
-
-    const request = Go.makeBound({}, {});
-    const asked = Effect.scoped(
-      Effect.flatMap(createEventPlane({ network }), (plane) =>
-        plane.publishAndAwait([], request, () => true, { timeout: Number.NaN }),
-      ),
-    );
-    await expect(Effect.runPromise(asked)).rejects.toThrow('publishAndAwait: timeout must be');
   });
 
   test('for heartbeats and for what is kept', () => {

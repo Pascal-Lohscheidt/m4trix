@@ -20,12 +20,6 @@ export class ExposeAuthError extends Error {
   }
 }
 
-/** JSON body of a 400 response for a request `expose()` refused (see `ExposeValidationError`). */
-export type ExposeValidationErrorBody = {
-  readonly error: 'invalid_request';
-  readonly issues: ReadonlyArray<ValidationIssue>;
-};
-
 /**
  * Thrown (by `createStream`) when a request's payload is malformed JSON, is not declared as JSON or
  * does not match the trigger event's schema; when `Event.fromJson` throws in `onRequest`; when
@@ -47,13 +41,10 @@ export class ExposeValidationError extends Error {
   }
 
   /** The response body: `{ error: 'invalid_request', issues }`. */
-  toJSON(): ExposeValidationErrorBody {
+  toJSON(): { readonly error: 'invalid_request'; readonly issues: ReadonlyArray<ValidationIssue> } {
     return { error: 'invalid_request', issues: this.issues };
   }
 }
-
-/** JSON body of a 404 response for a resume `expose()` found nothing to resume. */
-export type ExposeRunNotFoundErrorBody = { readonly error: 'run_not_found' };
 
 /**
  * Thrown (by `createStream`) for a reconnect (`Last-Event-ID`) whose run or position the request's
@@ -71,13 +62,10 @@ export class ExposeRunNotFoundError extends Error {
   }
 
   /** The response body: `{ error: 'run_not_found' }`. */
-  toJSON(): ExposeRunNotFoundErrorBody {
+  toJSON(): { readonly error: 'run_not_found' } {
     return { error: 'run_not_found' };
   }
 }
-
-/** JSON body of a 404 response for the conversation of a child run. */
-export type ExposeConversationNotFoundErrorBody = { readonly error: 'conversation_not_found' };
 
 /**
  * Thrown (by `createConversationStream`) for the id of a child run's conversation, whether there is
@@ -94,16 +82,10 @@ export class ExposeConversationNotFoundError extends Error {
   }
 
   /** The response body: `{ error: 'conversation_not_found' }`. */
-  toJSON(): ExposeConversationNotFoundErrorBody {
+  toJSON(): { readonly error: 'conversation_not_found' } {
     return { error: 'conversation_not_found' };
   }
 }
-
-/** JSON body of a 403 response for a request of a page on another origin, or for an opened link. */
-export type ExposeCrossOriginErrorBody = {
-  readonly error: 'cross_origin';
-  readonly message: string;
-};
 
 /**
  * Thrown (by `createStream`) for a request that would begin a run, and that anybody could have the
@@ -125,16 +107,10 @@ export class ExposeCrossOriginError extends Error {
   }
 
   /** The response body: `{ error: 'cross_origin', message }`. */
-  toJSON(): ExposeCrossOriginErrorBody {
+  toJSON(): { readonly error: 'cross_origin'; readonly message: string } {
     return { error: 'cross_origin', message: this.message };
   }
 }
-
-/** JSON body of a 413 response for a request that is too large. */
-export type ExposePayloadTooLargeErrorBody = {
-  readonly error: 'payload_too_large';
-  readonly maxBodyBytes: number;
-};
 
 /**
  * Thrown (by `createStream`) for a request whose body has more than `maxBodyBytes` of
@@ -151,16 +127,10 @@ export class ExposePayloadTooLargeError extends Error {
   }
 
   /** The response body: `{ error: 'payload_too_large', maxBodyBytes }`. */
-  toJSON(): ExposePayloadTooLargeErrorBody {
+  toJSON(): { readonly error: 'payload_too_large'; readonly maxBodyBytes: number } {
     return { error: 'payload_too_large', maxBodyBytes: this.maxBodyBytes };
   }
 }
-
-/** JSON body of a 406 response for a request that begins a run and accepts no stream. */
-export type ExposeNotAcceptableErrorBody = {
-  readonly error: 'not_acceptable';
-  readonly message: string;
-};
 
 /**
  * Thrown (by `startRun`) for a request that begins a run and accepts only JSON, on a handle of
@@ -180,7 +150,7 @@ export class ExposeNotAcceptableError extends Error {
   }
 
   /** The response body: `{ error: 'not_acceptable', message }`. */
-  toJSON(): ExposeNotAcceptableErrorBody {
+  toJSON(): { readonly error: 'not_acceptable'; readonly message: string } {
     return { error: 'not_acceptable', message: this.message };
   }
 }

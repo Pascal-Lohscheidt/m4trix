@@ -11,7 +11,7 @@ import { SlowReaderError } from '../index.js';
 import {
   type InteractiveProxyHandle,
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
 } from './proxy-consumer.js';
 import type { ExposedStream } from './types.js';
@@ -245,13 +245,9 @@ describe('a reader that never reads holds back nobody', () => {
     const app = await start();
     let context!: ProxyExposeContext<never, { channel?: string }>;
     app.expose(
-      registerCustomProxy({
-        kind: 'sse',
-        options: {},
-        expose: (ctx) => {
-          context = ctx;
-          return {} as InteractiveProxyHandle;
-        },
+      defineProxyKind('sse').register({}, (ctx) => {
+        context = ctx;
+        return {} as InteractiveProxyHandle;
       }),
     );
     const [entered, handled] = [gate(), gate()];

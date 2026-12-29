@@ -16,22 +16,18 @@ export type ProxyDef = {
   readonly direction: ProxyDirection;
 };
 
-/**
- * Proxies a channel declares (`channel.proxy(...)`): where its events go beyond the network.
- * `sse()` is built in (see `registerSSEStream`); other kinds are declared with `custom(kind)` or
- * `defineProxyKind(kind)` and exposed with `registerCustomProxy`. Kafka or Socket.IO bridges can
- * be built that way on top of `EventTransport`.
- */
-const ChannelProxy = {
-  sse(): ProxyDef {
-    return { _tag: 'ProxyDef', kind: 'sse', config: {}, direction: 'outbound' };
-  },
-  custom(kind: string, config: unknown = {}, direction: ProxyDirection = 'outbound'): ProxyDef {
-    return { _tag: 'ProxyDef', kind, config, direction };
-  },
+/** The `proxy` of `AgentNetwork.setup`: what a channel declares with `channel.proxy(…)`. */
+export type ChannelProxies = {
+  /**
+   * Clients may read the channel, over the server-sent events of `registerSSEStream`. A kind of
+   * your own is declared with `defineProxyKind(kind).onChannel()`.
+   */
+  readonly sse: () => ProxyDef;
 };
 
-export { ChannelProxy as Proxy };
+export const channelProxies: ChannelProxies = {
+  sse: () => ({ _tag: 'ProxyDef', kind: 'sse', config: {}, direction: 'outbound' }),
+};
 
 /* ─── Channel Definitions ─── */
 

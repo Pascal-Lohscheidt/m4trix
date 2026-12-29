@@ -36,10 +36,9 @@ export type RunLifecycleEventName = (typeof RunLifecycleEvent)[keyof typeof RunL
 
 /**
  * An event with a reserved `m4trix:` name was published from outside the network (`plane.publish`,
- * `publishToChannels`, `publishAndAwait`, a proxy's `publish` / `publishInbound`): those names
- * belong to the runtime's own events (run lifecycle, fold checkpoints), so nothing was published.
- * Otherwise a client-chosen name could, e.g., forge a fold checkpoint that every later read
- * restores.
+ * `publishToChannels`, a proxy's `publish` / `publishInbound`): those names belong to the runtime's
+ * own events (run lifecycle, fold checkpoints), so nothing was published. Otherwise a client-chosen
+ * name could, e.g., forge a fold checkpoint that every later read restores.
  */
 export class ReservedEventNameError extends Error {
   /** Discriminant for `catch` / Effect error handling. */

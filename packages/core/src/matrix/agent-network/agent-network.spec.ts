@@ -2,6 +2,7 @@ import { Effect, Queue, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vitest } from 'vitest';
 import { Agent } from '../agent.js';
 import { DependencyLayer } from '../dependency-layer.js';
+import { defineProxyKind } from '../io/proxy-consumer.js';
 import type { NetworkMetric } from '../metrics.js';
 import { consoleNetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentParamsError } from '../validation.js';
@@ -28,10 +29,10 @@ describe('AgentNetwork', () => {
     test('channels can be configured with events and proxies', () => {
       const weatherSet = AgentNetworkEvent.of('weather-set', S.Struct({ temp: S.Number }));
 
-      const network = AgentNetwork.setup(({ mainChannel, proxy }) => {
+      const network = AgentNetwork.setup(({ mainChannel }) => {
         const main = mainChannel
           .events([weatherSet])
-          .proxy(proxy.custom('queue', { topic: 'main' }));
+          .proxy(defineProxyKind('queue').onChannel({ topic: 'main' }));
 
         expect(main.getEvents()).toHaveLength(1);
         expect(main.getEvents()[0]?.name).toBe('weather-set');

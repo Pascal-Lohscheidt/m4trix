@@ -653,7 +653,7 @@ describe('a payload published from outside that JSON cannot hold: the publish it
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  test('publishToChannels and publishAndAwait refuse it too; so does a payload at the root', async () => {
+  test('publishToChannels refuses it too; so does a payload at the root', async () => {
     const { network, appended } = fixture();
 
     const results = await Effect.runPromise(
@@ -663,7 +663,6 @@ describe('a payload published from outside that JSON cannot hold: the publish it
         const note = { name: 'note', meta: meta('run-1'), payload: { data: [1, 2n] } };
         const results: Array<Result.Result<unknown, Error>> = [
           yield* Effect.result(plane.publishToChannels(channels, note)),
-          yield* Effect.result(plane.publishAndAwait(channels, note, () => true)),
           yield* Effect.result(
             plane.publish(main, { name: 'free', meta: meta('run-1'), payload: new Set() }),
           ),
@@ -674,10 +673,9 @@ describe('a payload published from outside that JSON cannot hold: the publish it
 
     expect(results.map((result) => Result.isFailure(result) && result.failure)).toEqual([
       expect.objectContaining({ _tag: 'NonJsonPayloadError', path: 'data[1]', found: 'a bigint' }),
-      expect.objectContaining({ _tag: 'NonJsonPayloadError', path: 'data[1]', found: 'a bigint' }),
       expect.objectContaining({ eventName: 'free', path: '', found: 'a Set' }),
     ]);
-    const [, , atRoot] = results;
+    const [, atRoot] = results;
     expect(atRoot && Result.isFailure(atRoot) && atRoot.failure.message).toContain(
       'not JSON-compatible: a Set at (root)',
     );

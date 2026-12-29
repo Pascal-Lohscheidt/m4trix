@@ -33,10 +33,9 @@ export class NotJsonCompatibleError extends Error {
 }
 
 /**
- * An event published from outside the network (`plane.publish`, `publishToChannels`,
- * `publishAndAwait`, a proxy's `publish` / `withMeta(...).publish` / `publishInbound`) carries a
- * payload the store cannot keep: durable events are stored as JSON, encoded with their event's
- * schema, and JSON cannot hold `found` at `path` (an instance of a class without a `toJSON`, such
+ * An event published from outside the network (`plane.publish`, `publishToChannels`, a proxy's
+ * `publish` / `withMeta(...).publish` / `publishInbound`) carries a payload the store cannot keep:
+ * durable events are stored as JSON, encoded with their event's schema, and JSON cannot hold `found` at `path` (an instance of a class without a `toJSON`, such
  * as a `Map` or `Error` under `S.Unknown`; a symbol; a value whose `toJSON` form its schema does not
  * read back, such as an instance under `S.instanceOf(...)`). Nothing was published: no agent saw
  * it, nothing was stored, and its run goes on. `expose()` answers such a start event with a 400.

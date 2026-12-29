@@ -14,13 +14,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  AgentNetworkBuilder,
   isRunEndEnvelope,
   type NetworkLogger,
   type NetworkTracer,
   noopRunTraceScope,
   type RunTraceScope,
 } from '@m4trix/core';
+// Core exports the builder as a type only: this is the class itself, from the same source.
+import { AgentNetworkBuilder } from '../../packages/core/src/matrix/agent-network/agent-network.js';
 
 const WEBSITE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = resolve(WEBSITE, 'content/snippets/concepts/incident-triage.mts');

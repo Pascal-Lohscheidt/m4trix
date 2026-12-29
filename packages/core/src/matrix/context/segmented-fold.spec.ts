@@ -23,7 +23,6 @@ import {
   type KindNeedsSegmentTag,
   type Segment,
   type SegmentAttachOptions,
-  type SegmentDataOf,
   type SegmentDataOfKind,
   SegmentedFold,
   type SegmentedFoldOptions,
@@ -31,7 +30,6 @@ import {
   type SegmentKindOf,
   type SegmentOf,
   type SegmentTagOf,
-  type SummaryOf,
   type ValidSegmentTag,
 } from './segmented-fold.js';
 
@@ -135,7 +133,6 @@ describe('SegmentedFold.of', () => {
     }));
 
     expectTypeOf<FoldStateOf<typeof fold>>().toEqualTypeOf<SegmentedState<string>>();
-    expectTypeOf<SummaryOf<FoldStateOf<typeof fold>>>().toEqualTypeOf<never>();
     expect(fold.applyAll(fold.initialState(), [prompt('a')])).toEqual({
       segments: [{ id: 'a', data: 'a' }],
     });
@@ -855,10 +852,10 @@ describe('types', () => {
     >();
   });
 
-  test('state helpers: SegmentOf, SegmentDataOf, SummaryOf', () => {
+  test('the state says what its segments and its summary are', () => {
     expectTypeOf<SegmentOf<State>>().toEqualTypeOf<Segment<Entry>>();
-    expectTypeOf<SegmentDataOf<State>>().toEqualTypeOf<Entry>();
-    expectTypeOf<SummaryOf<State>>().toEqualTypeOf<string>();
+    expectTypeOf<SegmentOf<State>['data']>().toEqualTypeOf<Entry>();
+    expectTypeOf<State['summary']>().toEqualTypeOf<string | undefined>();
   });
 });
 
@@ -896,10 +893,7 @@ describe('exports', () => {
     expectTypeOf<Root.SegmentTagOf<Entry>>().toEqualTypeOf<'kind'>();
     expectTypeOf<Matrix.SegmentKindOf<Entry, 'kind'>>().toEqualTypeOf<'user' | 'step'>();
     expectTypeOf<Root.SegmentDataOfKind<Entry, 'kind', 'step'>>().toEqualTypeOf<Step>();
-    expectTypeOf<Matrix.ValidSegmentTag<Entry, 'x'>>().toEqualTypeOf<InvalidSegmentTag<'x'>>();
-    expectTypeOf<Root.InvalidSegmentTag<'x'>>().toEqualTypeOf<InvalidSegmentTag<'x'>>();
-    expectTypeOf<Root.KindNeedsSegmentTag<'x'>>().toEqualTypeOf<KindNeedsSegmentTag<'x'>>();
-    expectTypeOf<Matrix.KindNeedsSegmentTag<'x'>>().toEqualTypeOf<KindNeedsSegmentTag<'x'>>();
+    expectTypeOf<ValidSegmentTag<Entry, 'x'>>().toEqualTypeOf<InvalidSegmentTag<'x'>>();
     expectTypeOf<Root.Segment<number>>().toEqualTypeOf<Segment<number>>();
     expectTypeOf<Matrix.Segment<number>>().toEqualTypeOf<Segment<number>>();
     expectTypeOf<Root.SegmentedState<number, string>>().toEqualTypeOf<
@@ -907,9 +901,6 @@ describe('exports', () => {
     >();
     expectTypeOf<Matrix.AnySegmentedState>().toEqualTypeOf<AnySegmentedState>();
     expectTypeOf<Root.AnySegmentedState>().toEqualTypeOf<AnySegmentedState>();
-    expectTypeOf<Root.SegmentOf<State>>().toEqualTypeOf<SegmentOf<State>>();
-    expectTypeOf<Matrix.SegmentDataOf<State>>().toEqualTypeOf<SegmentDataOf<State>>();
-    expectTypeOf<Root.SummaryOf<State>>().toEqualTypeOf<SummaryOf<State>>();
   });
 
   test('the builder stages and the static open / attach helpers are gone', () => {

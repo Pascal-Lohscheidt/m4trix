@@ -11,7 +11,7 @@ import { InvalidEventError } from '../validation.js';
 import { FetchEndpoint, type FetchEndpointOptions } from './adapters/fetch-endpoint.js';
 import {
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
 } from './proxy-consumer.js';
 
@@ -147,13 +147,9 @@ test('an event over the wire of a custom proxy begins no run with such ids', asy
   const app = await network.start();
   let wire!: ProxyExposeContext<never, object>;
   const api = app.expose(
-    registerCustomProxy({
-      kind: 'sse',
-      options: {},
-      expose: (context) => {
-        wire = context;
-        return context.createInteractiveStream({});
-      },
+    defineProxyKind('sse').register({}, (context) => {
+      wire = context;
+      return context.createInteractiveStream({});
     }),
   );
   const send = (meta: { runId?: string; contextId?: string }) =>

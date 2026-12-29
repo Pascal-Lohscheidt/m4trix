@@ -36,6 +36,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as CoreModule from '../../packages/core/src/index.js';
+import type * as NetworkModule from '../../packages/core/src/matrix/agent-network/agent-network.js';
 import type {
   AgentNetwork,
   AnyAgent,
@@ -71,6 +72,10 @@ try {
   );
 }
 const core = require(coreFile) as typeof CoreModule;
+/** Core exports the builder as a type only: this is the class itself, of the same module graph. */
+const { AgentNetworkBuilder } = require(
+  join(dirname(coreFile), 'matrix/agent-network/agent-network.ts'),
+) as typeof NetworkModule;
 
 /* ─── Recording hooks ────────────────────────────────────────────────── */
 
@@ -245,7 +250,7 @@ function loadSnippets(files: string[]): {
   const recorders = new Map<unknown, Recorder>();
   const snippets: LoadedSnippet[] = [];
   const failures: string[] = [];
-  const proto = core.AgentNetworkBuilder.prototype;
+  const proto = AgentNetworkBuilder.prototype;
   const setup = proto.setup;
   proto.setup = function (this: unknown, callback, options) {
     const recorder = createRecorder();

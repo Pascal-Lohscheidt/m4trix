@@ -946,12 +946,10 @@ describe('exports', () => {
     expectTypeOf<Matrix.ContextFoldOptions<'run'>>().toEqualTypeOf<ContextFoldOptions<'run'>>();
     expectTypeOf<Root.ContextFoldBuilder<'a'>>().toEqualTypeOf<ContextFoldBuilder<'a'>>();
     expectTypeOf<Matrix.ContextFoldBuilder<'a'>>().toEqualTypeOf<ContextFoldBuilder<'a'>>();
-    expectTypeOf<Root.DuplicateFoldHandler<'a'>>().toEqualTypeOf<DuplicateFoldHandler<'a'>>();
-    expectTypeOf<Matrix.DuplicateFoldHandler<'a'>>().toEqualTypeOf<DuplicateFoldHandler<'a'>>();
-    expectTypeOf<Root.UnhandledFoldEvent<typeof UserPrompt, 'user-prompt'>>().toEqualTypeOf<
+    expectTypeOf<UnhandledFoldEvent<typeof UserPrompt, 'user-prompt'>>().toEqualTypeOf<
       DuplicateFoldHandler<'user-prompt'>
     >();
-    expectTypeOf<Matrix.UnhandledFoldEvent<typeof UserPrompt, never>>().toEqualTypeOf<unknown>();
+    expectTypeOf<UnhandledFoldEvent<typeof UserPrompt, never>>().toEqualTypeOf<unknown>();
     expectTypeOf<UnhandledFoldEvent<typeof ModelStep, 'model-step'>>().toEqualTypeOf<
       DuplicateFoldHandler<'model-step'>
     >();
@@ -961,10 +959,7 @@ describe('exports', () => {
     expectTypeOf<Matrix.ContextFoldBase<'a', 'run', number>>().toEqualTypeOf<
       ContextFoldBase<'a', 'run', number>
     >();
-    expectTypeOf<Root.ValidFoldName<'chat'>>().toEqualTypeOf<ValidFoldName<'chat'>>();
-    expectTypeOf<Matrix.ValidFoldName<'chat-view'>>().toEqualTypeOf<InvalidFoldName<'chat-view'>>();
-    expectTypeOf<Root.InvalidFoldName<'1st'>>().toEqualTypeOf<InvalidFoldName<'1st'>>();
-    expectTypeOf<Matrix.InvalidFoldName<'1st'>>().toEqualTypeOf<InvalidFoldName<'1st'>>();
+    expectTypeOf<ValidFoldName<'chat-view'>>().toEqualTypeOf<InvalidFoldName<'chat-view'>>();
   });
 
   test('the over() stage, the completeness and the checkpointOn types are gone', () => {

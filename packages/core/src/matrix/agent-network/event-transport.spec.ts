@@ -165,16 +165,28 @@ describe('EventTransport', () => {
 
     test('planes sharing a transport see each other’s channel events and replies', async () => {
       const transport = createInMemoryTransport();
-      const network = askNetwork({ transport });
+      const answers: string[] = [];
+      const network = AgentNetwork.setup(
+        ({ mainChannel, createChannel, registerAgent }) => {
+          createChannel('client');
+          const asker = Agent.of('asker')
+            .listensTo([start])
+            .emits([question])
+            .logic(async ({ ask }) => {
+              answers.push((await ask(question.make({ q: '?' }), reply)).a);
+            });
+          registerAgent(asker).subscribe(mainChannel).publishTo(createChannel('work'));
+        },
+        { transport },
+      );
 
-      const [onB, replied] = await Effect.runPromise(
+      const onB = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const planeA = yield* createEventPlane({ network });
+            const { plane: planeA } = yield* network.startScoped();
             const planeB = yield* createEventPlane({ network });
             const clientOnB = yield* planeB.subscribe(ChannelName('client'));
-            const work = network.getChannels().get(ChannelName('work'));
-            if (!work) throw new Error('no work channel');
+            const workOnB = yield* planeB.subscribe(ChannelName('work'));
 
             yield* planeA.publish(ChannelName('client'), {
               name: 'done',
@@ -183,27 +195,64 @@ describe('EventTransport', () => {
             });
             const received = yield* Queue.take(clientOnB);
 
-            const awaiting = yield* Effect.forkChild(
-              planeA.publishAndAwait(
-                [work],
-                { name: 'ask', meta: { runId: 'x', contextId: 'ctx' }, payload: { q: '?' } },
-                (e) => e.name === 'reply',
-              ),
-            );
-            yield* Effect.sleep('10 millis');
+            yield* planeA.publish(ChannelName('main'), startEnvelope('x'));
+            let request = yield* Queue.take(workOnB);
+            while (request.name !== 'ask') request = yield* Queue.take(workOnB);
             yield* planeB.publish(ChannelName('work'), {
               name: 'reply',
-              meta: { runId: 'x', contextId: 'ctx' },
+              meta: { runId: 'x', contextId: 'ctx', correlationId: request.meta.correlationId },
               payload: { a: 'from B' },
             });
-            const answer = yield* Fiber.join(awaiting);
-            return [received.payload, answer.payload] as const;
+            yield* planeA.awaitRunEnd('x');
+            return received.payload;
           }),
         ),
       );
 
       expect(onB).toEqual({ a: 'from A' });
-      expect(replied).toEqual({ a: 'from B' });
+      expect(answers).toEqual(['from B']);
+    });
+  });
+
+  describe('who waits for a reply', () => {
+    const envelope = (name: string, correlationId: string): Envelope => ({
+      name,
+      meta: { runId: 'r', contextId: 'c', eventId: `${name} ${correlationId}`, correlationId },
+      payload: {},
+    });
+    const isReplyTo = (correlationId: string) => (event: Envelope) =>
+      event.name === 'reply' && event.meta.correlationId === correlationId;
+
+    test('is asked no more once it has one', async () => {
+      const { publish, expectReply } = createInMemoryTransport();
+      const match = vi.fn(isReplyTo('a'));
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const answer = yield* expectReply(envelope('ask', 'a'), match);
+            yield* publish(['work'], envelope('reply', 'a'));
+            yield* answer;
+            yield* publish(['work'], envelope('reply', 'a'));
+          }),
+        ),
+      );
+      expect(match).toHaveBeenCalledTimes(1);
+    });
+
+    test('gets its own, whoever else waits', async () => {
+      const { publish, expectReply } = createInMemoryTransport();
+      const answers = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const toA = yield* expectReply(envelope('ask', 'a'), isReplyTo('a'));
+            const toB = yield* expectReply(envelope('ask', 'b'), isReplyTo('b'));
+            yield* publish(['work'], envelope('reply', 'b'));
+            yield* publish(['work'], envelope('reply', 'a'));
+            return yield* Effect.all([toA, toB]);
+          }),
+        ),
+      );
+      expect(answers.map(({ meta }) => meta.correlationId)).toEqual(['a', 'b']);
     });
   });
 
@@ -281,28 +330,28 @@ describe('EventTransport', () => {
   });
 
   describe('AskTimeoutError', () => {
-    test('is exported and is what a timed-out publishAndAwait fails with', async () => {
-      const network = askNetwork({ logger: { warn: () => {} } });
-      const error = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const plane = yield* createEventPlane({ network });
-            const work = network.getChannels().get(ChannelName('work'));
-            if (!work) throw new Error('no work channel');
-            return yield* Effect.flip(
-              plane.publishAndAwait(
-                [work],
-                { name: 'ask', meta: { runId: 'r', contextId: 'c' }, payload: { q: '?' } },
-                () => false,
-                { timeout: '10 millis' },
-              ),
-            );
-          }),
-        ),
+    test('is exported and is what a timed-out ask fails with', async () => {
+      let error: unknown;
+      const network = AgentNetwork.setup(
+        ({ mainChannel, registerAgent }) => {
+          const asker = Agent.of('asker')
+            .listensTo([start])
+            .emits([question])
+            .logic(async ({ ask }) => {
+              error = await ask(question.make({ q: '?' }), reply, { timeout: '10 millis' }).catch(
+                (failure: unknown) => failure,
+              );
+            });
+          registerAgent(asker).subscribe(mainChannel).publishTo(mainChannel);
+        },
+        { logger: { warn: () => {} } },
       );
+      const app = await network.start();
+      await (await app.start(start.make({}))).outcome();
+      await app.stop();
 
       expect(error).toBeInstanceOf(AskTimeoutError);
-      expect(error._tag).toBe('AskTimeoutError');
+      expect((error as AskTimeoutError)._tag).toBe('AskTimeoutError');
       expect((error as AskTimeoutError).timeoutMs).toBe(10);
     });
   });

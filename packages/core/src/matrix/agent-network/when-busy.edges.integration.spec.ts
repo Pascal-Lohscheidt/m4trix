@@ -75,12 +75,6 @@ describe('an event published from outside that begins a run', () => {
       meta: { runId: '3', contextId },
     });
     expect(await Effect.runPromise(Effect.flip(toChannels))).toMatchObject(refused);
-    const asked = talk.app.plane.publishAndAwait(
-      [talk.main],
-      { ...say('4'), meta: { runId: '4', contextId } },
-      () => true,
-    );
-    expect(await Effect.runPromise(Effect.flip(asked))).toMatchObject(refused);
     talk.releaseAll();
     await outcomeOf(talk, '1');
     expect(talk.heard).toEqual(['1']);

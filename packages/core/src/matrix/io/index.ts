@@ -16,17 +16,11 @@ export { sseEventId } from './expose.js';
 export {
   ExposeAuthError,
   ExposeConversationNotFoundError,
-  type ExposeConversationNotFoundErrorBody,
   ExposeCrossOriginError,
-  type ExposeCrossOriginErrorBody,
   ExposeNotAcceptableError,
-  type ExposeNotAcceptableErrorBody,
   ExposePayloadTooLargeError,
-  type ExposePayloadTooLargeErrorBody,
   ExposeRunNotFoundError,
-  type ExposeRunNotFoundErrorBody,
   ExposeValidationError,
-  type ExposeValidationErrorBody,
 } from './expose-errors.js';
 export { type FormatSSEOptions, formatSSE, SSE_HEARTBEAT, toSSEStream } from './protocols/sse.js';
 export {
@@ -34,13 +28,11 @@ export {
   type CustomProxyConsumer,
   defineProxyKind,
   type InteractiveProxyHandle,
-  ProxyConsumer,
+  type ProxyConsumer,
   type ProxyEventMeta,
   type ProxyExposeContext,
-  type ProxyPrincipalOptions,
   type PublishOptions,
   type PublishTarget,
-  registerCustomProxy,
   registerSSEStream,
   type SseProxyConsumer,
   type SseProxyConsumerOptions,

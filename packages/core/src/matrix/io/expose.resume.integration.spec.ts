@@ -14,7 +14,7 @@ import type { NetworkMetric } from '../metrics.js';
 import { type NetworkTracer, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { ExposeRunNotFoundError, type ExposeRunNotFoundErrorBody } from './expose-errors.js';
+import { ExposeRunNotFoundError } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import { positionOf } from './request-payload.js';
 import type { AuthResult, ExposedStream, ExposeRequest, StreamFactory } from './types.js';
@@ -1023,7 +1023,9 @@ describe.each([
     expectTypeOf<ExposedStream['startId']>().toEqualTypeOf<string | undefined>();
     // It lasts for as long as it is read, so who reads it has to be there.
     expectTypeOf<Parameters<StreamFactory>['length']>().toEqualTypeOf<2>();
-    expectTypeOf<ExposeRunNotFoundErrorBody>().toEqualTypeOf<{ readonly error: 'run_not_found' }>();
+    expectTypeOf<ReturnType<ExposeRunNotFoundError['toJSON']>>().toEqualTypeOf<{
+      readonly error: 'run_not_found';
+    }>();
     expectTypeOf<SseProxyConsumerOptions['reconnectWindow']>().toEqualTypeOf<
       import('effect/Duration').Input | undefined
     >();

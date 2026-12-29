@@ -10,9 +10,9 @@ import { ChannelName } from '../identifiers/channel-name.js';
 import type { NetworkMetric } from '../metrics.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent, type EventMeta } from './agent-network-event.js';
-import type { ConfiguredChannel } from './channel.js';
 import { EventAggregator } from './event-aggregator.js';
 import { type EventPlane, inspectEventPlane } from './event-plane.js';
+import { createInMemoryTransport } from './event-transport.js';
 import { AgentAbortedError } from './run-lifecycle.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -1110,6 +1110,7 @@ describe('folds in a network', () => {
     });
 
     test('a checkpoint never answers a request, even one whose match takes anything', async () => {
+      const transport = createInMemoryTransport();
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
           // Compacts before it answers: its checkpoint carries the request's correlationId.
@@ -1123,16 +1124,19 @@ describe('folds in a network', () => {
             });
           registerAgent(responder).subscribe(mainChannel).publishTo(mainChannel);
         },
-        { logger: quietLogger() },
+        { logger: quietLogger(), transport },
       );
 
       const app = await network.start();
+      const request = NoteRequested.makeBound({ ...meta('run-1'), eventId: 'asked' }, {});
       const answer = await Effect.runPromise(
-        app.plane.publishAndAwait(
-          [network.getMainChannel() as ConfiguredChannel],
-          NoteRequested.makeBound(meta('run-1'), {}),
-          // Any event correlated with the request would do.
-          () => true,
+        Effect.scoped(
+          Effect.gen(function* () {
+            // Any event of the run would do.
+            const reply = yield* transport.expectReply(request, () => true);
+            yield* app.plane.publish(ChannelName('main'), request);
+            return yield* reply;
+          }),
         ),
       );
       const events = (await app.history({ contextId: 'ctx-1', runId: 'run-1' }).run()).map(

@@ -1,5 +1,5 @@
 import { Result, type Schema as S } from 'effect';
-import type { EnvelopeLike } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import type { EventHistory } from '../agent-network/history.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
 import {
@@ -36,9 +36,7 @@ export type FoldAccessors<TFolds extends AnyContextFold> = {
 
 /**
  * Reads a fold for `ctx.folds`: resolves to the fold's state. A network gives each invocation one
- * backed by its fold cache (`agent.invoke({ foldReader })`); pass your own to `invoke`, e.g. to
- * give an agent's folds fixed states in a test. Compacting is the runtime's: with your reader,
- * `folds.<name>.compact` rejects with `FoldCompactionError` (`'unsupported'`).
+ * backed by its fold cache.
  */
 export type FoldReader = (fold: AnyContextFold) => Promise<unknown>;
 
@@ -219,7 +217,7 @@ async function foldContext(
       ({ state, through: cursor } = checkpoint);
       continue;
     }
-    const events: EnvelopeLike[] = page.events.filter((event) => event.name !== checkpointName);
+    const events: Envelope[] = page.events.filter((event) => event.name !== checkpointName);
     return {
       // An empty page has no `after`: keep the cursor.
       entry: {

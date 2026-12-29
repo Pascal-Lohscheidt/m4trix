@@ -76,15 +76,11 @@ function getDepth(parent: Option.Option<Tracer.AnySpan>): number {
 
 /**
  * An Effect tracer that prints each span when it ends. A network uses it with
- * `AgentNetwork.setup(setup, { consoleTracing: true })`; an Effect program of yours with
- * `consoleTracerLayer`.
+ * `AgentNetwork.setup(setup, { consoleTracing: true })`.
  */
 export const consoleTracer: Tracer.Tracer = Tracer.make({
   span: (options) => new ConsoleSpan(options),
 });
 
-/**
- * Layer that provides the console tracer. Pipe your program with
- * `Effect.provide(consoleTracerLayer)` before running to see spans in stdout.
- */
+/** The layer that provides `consoleTracer`. */
 export const consoleTracerLayer: Layer.Layer<never> = Layer.succeed(Tracer.Tracer, consoleTracer);

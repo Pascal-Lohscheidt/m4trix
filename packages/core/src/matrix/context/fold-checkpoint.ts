@@ -1,5 +1,6 @@
 import { Result, Schema as S } from 'effect';
-import type { EnvelopeLike, EventMeta } from '../agent-network/agent-network-event.js';
+import type { EventMeta } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { RESERVED_EVENT_PREFIX } from '../agent-network/run-lifecycle.js';
 import { storedFormOf } from '../agent-network/stored-payload.js';
 import { decodeJson, jsonCodecOf } from '../json-codec.js';
@@ -72,7 +73,7 @@ export type RestoredCheckpoint = {
  */
 export function restoreFoldCheckpoint(
   stateSchema: S.ConstraintCodec<unknown, unknown>,
-  event: EnvelopeLike,
+  event: Envelope,
 ): Result.Result<RestoredCheckpoint, S.SchemaError> {
   return Result.flatMap(S.decodeUnknownResult(StoredPayload)(event.payload), ({ through, state }) =>
     Result.map(decodeJson(stateSchema, state), (decoded) => ({

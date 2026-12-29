@@ -76,9 +76,6 @@ export const isQuestion = ({
 }: Pick<EventMeta, 'eventId' | 'correlationId'>): boolean =>
   correlationId !== undefined && correlationId === eventId;
 
-/** Envelope-like shape for events (avoids circular dep with event-plane) */
-export type EnvelopeLike = { name: string; meta: EventMeta; payload: unknown };
-
 // Re-export Schema from effect for convenience
 export { Schema as S } from 'effect';
 

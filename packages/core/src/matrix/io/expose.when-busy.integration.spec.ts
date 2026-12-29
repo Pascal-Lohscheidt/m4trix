@@ -7,7 +7,7 @@ import { sseEventId } from './expose.js';
 import type { Page } from './page.spec-helper.js';
 import {
   type InteractiveProxyHandle,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
   type SseProxyConsumerOptions,
 } from './proxy-consumer.js';
@@ -438,18 +438,14 @@ describe('app.expose', () => {
     const { app } = await open(talk, {});
     let inbound: ((text: string, runId: string) => Promise<boolean>) | undefined;
     (app as RunningNetwork).expose(
-      registerCustomProxy({
-        kind: 'sse',
-        options: {},
-        expose: (ctx) => {
-          inbound = (text, runId) =>
-            ctx.publishInbound({
-              name: 'say',
-              payload: { text },
-              meta: { runId, contextId: 'c' },
-            });
-          return { protocol: 'sse' } as InteractiveProxyHandle;
-        },
+      defineProxyKind('sse').register({}, (ctx) => {
+        inbound = (text, runId) =>
+          ctx.publishInbound({
+            name: 'say',
+            payload: { text },
+            meta: { runId, contextId: 'c' },
+          });
+        return { protocol: 'sse' } as InteractiveProxyHandle;
       }),
     );
     expect(await inbound?.('1', 'r1')).toBe(true);

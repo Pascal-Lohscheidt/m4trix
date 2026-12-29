@@ -12,7 +12,7 @@ import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { InvalidEventError } from '../validation.js';
 import { ExpressEndpoint } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { registerCustomProxy, registerSSEStream } from './proxy-consumer.js';
+import { defineProxyKind, registerSSEStream } from './proxy-consumer.js';
 import type { ExposedAPI } from './types.js';
 
 const Asked = AgentNetworkEvent.of('asked', S.Struct({ text: S.String }));
@@ -280,13 +280,9 @@ describe('app.expose()', () => {
       if (what === 'subscribeOutbound of a custom proxy') {
         let reading: Promise<void> | undefined;
         app.expose(
-          registerCustomProxy({
-            kind: 'sse',
-            options: {},
-            expose: (context) => {
-              reading = context.subscribeOutbound(take);
-              return context.createInteractiveStream({});
-            },
+          defineProxyKind('sse').register({}, (context) => {
+            reading = context.subscribeOutbound(take);
+            return context.createInteractiveStream({});
           }),
         );
         return reading as Promise<void>;
@@ -368,15 +364,11 @@ describe('app.expose()', () => {
     const seen: string[] = [];
     let reading: Promise<void> | undefined;
     app.expose(
-      registerCustomProxy({
-        kind: 'sse',
-        options: {},
-        expose: (context) => {
-          reading = context.subscribeOutbound(({ name }) => {
-            seen.push(name);
-          }, abort.signal);
-          return context.createInteractiveStream({});
-        },
+      defineProxyKind('sse').register({}, (context) => {
+        reading = context.subscribeOutbound(({ name }) => {
+          seen.push(name);
+        }, abort.signal);
+        return context.createInteractiveStream({});
       }),
     );
     await app.start(Asked.make({ text: '' }));

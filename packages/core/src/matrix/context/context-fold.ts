@@ -1,6 +1,7 @@
 import { Result, Schema as S } from 'effect';
 import type { EventEnvelope } from '../agent-builder.js';
-import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
+import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { decodeJson } from '../json-codec.js';
 import { type FoldCheckpointEventName, foldCheckpointEventName } from './fold-checkpoint.js';
 
@@ -154,9 +155,9 @@ export interface AnyContextFold {
   /** A fresh initial state (`initial()`). */
   initialState(): unknown;
   /** Folds one envelope with a decoded payload (see `ContextFold#apply`). */
-  apply(state: unknown, event: EnvelopeLike): unknown;
+  apply(state: unknown, event: Envelope): unknown;
   /** Folds `events` in order (oldest first), starting from `state`. */
-  applyAll(state: unknown, events: Iterable<EnvelopeLike>): unknown;
+  applyAll(state: unknown, events: Iterable<Envelope>): unknown;
 }
 
 /** State type of a fold (what `initial()` and its handlers return). */
@@ -277,9 +278,9 @@ export interface ContextFoldBase<
    * encoded payloads: `ctx.folds` decodes them with the handler's event schema before folding
    * (leaving out, and reporting, what no longer decodes); `apply` decodes nothing.
    */
-  apply(state: State, event: EnvelopeLike): State;
+  apply(state: State, event: Envelope): State;
   /** Folds `events` in order (oldest first), starting from `state`. */
-  applyAll(state: State, events: Iterable<EnvelopeLike>): State;
+  applyAll(state: State, events: Iterable<Envelope>): State;
 }
 
 /**
@@ -336,26 +337,26 @@ export type FoldSkip =
   | {
       readonly fold: string;
       readonly reason: 'decode' | 'checkpoint';
-      readonly event: EnvelopeLike;
+      readonly event: Envelope;
       /** Why it does not decode. */
       readonly error: S.SchemaError;
     }
   | {
       readonly fold: string;
       readonly reason: 'missing-segment';
-      readonly event: EnvelopeLike;
+      readonly event: Envelope;
       /** The segment the event belongs to, which the state does not have. */
       readonly segment: { readonly id: string; readonly kind?: string };
     };
 
 /** @internal Called by a handler (`attach`) for an event whose segment is missing. */
 export type MissingSegmentReport = (
-  event: EnvelopeLike,
+  event: Envelope,
   segment: { readonly id: string; readonly kind?: string },
 ) => void;
 
 /** A handler; the reader passes `report` when it reports missing segments (see `FoldSkip`). */
-type Handler = (state: unknown, envelope: EnvelopeLike, report?: MissingSegmentReport) => unknown;
+type Handler = (state: unknown, envelope: Envelope, report?: MissingSegmentReport) => unknown;
 
 /** @internal What a fold is made of. Folds are immutable: each builder step copies it. */
 export type FoldDefinition = {
@@ -501,12 +502,12 @@ export class ContextFoldImpl {
     return this.definition.initial();
   }
 
-  apply(state: unknown, event: EnvelopeLike): unknown {
+  apply(state: unknown, event: Envelope): unknown {
     this.assertEvents();
     return this.step(state, event);
   }
 
-  applyAll(state: unknown, events: Iterable<EnvelopeLike>): unknown {
+  applyAll(state: unknown, events: Iterable<Envelope>): unknown {
     this.assertEvents();
     let next = state;
     for (const event of events) next = this.step(next, event);
@@ -514,7 +515,7 @@ export class ContextFoldImpl {
   }
 
   /** Folds one event (the fold was checked by the caller). */
-  private step(state: unknown, event: EnvelopeLike): unknown {
+  private step(state: unknown, event: Envelope): unknown {
     const handled = this.definition.handlers.get(event.name);
     return handled ? handled.handler(state, event) : state;
   }
@@ -526,7 +527,7 @@ export class ContextFoldImpl {
    */
   foldStored(
     state: unknown,
-    events: Iterable<EnvelopeLike>,
+    events: Iterable<Envelope>,
     onSkip: ((skip: FoldSkip) => void) | undefined,
   ): unknown {
     this.assertEvents();
@@ -729,7 +730,7 @@ export const ContextFold: {
 export function foldStoredEvents(
   fold: AnyContextFold,
   state: unknown,
-  events: Iterable<EnvelopeLike>,
+  events: Iterable<Envelope>,
   onSkip?: (skip: FoldSkip) => void,
 ): unknown {
   return (fold as unknown as ContextFoldImpl).foldStored(state, events, onSkip);

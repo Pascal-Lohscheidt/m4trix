@@ -21,8 +21,6 @@ import {
 } from './context-fold.js';
 import {
   createFoldCache,
-  DEFAULT_FOLD_CACHE_MAX_ENTRIES,
-  DEFAULT_FOLD_CACHE_TTL,
   type FoldCacheOptions,
 } from './fold-cache.js';
 import type { FoldAccessor } from './fold-compaction.js';
@@ -1225,7 +1223,7 @@ describe('types', () => {
     expectTypeOf(createFoldReader).returns.toEqualTypeOf<CompactingFoldReader>();
     expectTypeOf<FoldReader>().toBeCallableWith(makeReplies());
     expectTypeOf<FoldReader>().returns.toEqualTypeOf<Promise<unknown>>();
-    // The public reader is call-only; the runtime's adds compaction.
+    // The reader of an agent is call-only; the runtime's adds compaction.
     expectTypeOf<FoldReader>().toEqualTypeOf<(fold: AnyContextFold) => Promise<unknown>>();
     expectTypeOf<CompactingFoldReader['compact']>().parameter(0).toEqualTypeOf<AnyContextFold>();
     expectTypeOf<FoldReader>().toExtend<CompactingFoldReader>();
@@ -1237,9 +1235,9 @@ describe('types', () => {
 describe('exports', () => {
   test('the main entry points export the public names, not the internals', () => {
     for (const entry of [root, matrix]) {
-      expect(entry.DEFAULT_FOLD_CACHE_MAX_ENTRIES).toBe(DEFAULT_FOLD_CACHE_MAX_ENTRIES);
-      expect(entry.DEFAULT_FOLD_CACHE_TTL).toBe(DEFAULT_FOLD_CACHE_TTL);
       for (const internal of [
+        'DEFAULT_FOLD_CACHE_MAX_ENTRIES',
+        'DEFAULT_FOLD_CACHE_TTL',
         'createFoldCache',
         'resolveFoldCacheOptions',
         'createFoldReader',
@@ -1256,12 +1254,7 @@ describe('exports', () => {
     expectTypeOf<Matrix.FoldAccessors<Replies>>().toEqualTypeOf<Folds>();
     expectTypeOf<Root.FoldCacheOptions>().toEqualTypeOf<FoldCacheOptions>();
     expectTypeOf<Matrix.FoldCacheOptions>().toEqualTypeOf<FoldCacheOptions>();
-    expectTypeOf<Root.FoldReader>().toEqualTypeOf<FoldReader>();
-    expectTypeOf<Matrix.FoldReader>().toEqualTypeOf<FoldReader>();
-    expectTypeOf<Root.DuplicateFoldName<'a'>>().toEqualTypeOf<DuplicateFoldName<'a'>>();
-    expectTypeOf<Matrix.DuplicateFoldName<'a'>>().toEqualTypeOf<DuplicateFoldName<'a'>>();
     type List = readonly [Replies];
-    expectTypeOf<Root.UniqueFolds<List, never>>().toEqualTypeOf<List>();
-    expectTypeOf<Matrix.UniqueFolds<List, never>>().toEqualTypeOf<List>();
+    expectTypeOf<UniqueFolds<List, never>>().toEqualTypeOf<List>();
   });
 });

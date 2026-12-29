@@ -5,7 +5,8 @@ import {
   type AgentNetworkSetupOptions,
   type AnyAgent,
 } from '../agent-network/agent-network.js';
-import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
+import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { ModelConversation, taskConversation } from '../chat/conversation.js';
 import { decisionsWait } from '../chat/decisions-wait.js';
@@ -124,7 +125,7 @@ export type TaskRole = {
   /** Brings the task. No other agent listens to it. */
   readonly task: AgentNetworkEventDef<string, (typeof UserMessage)['payload']>;
   /** Told of everything that the agent emits. */
-  readonly onEmit: (event: EnvelopeLike) => void;
+  readonly onEmit: (event: Envelope) => void;
 };
 
 /** @internal The loop agent of `LoopAgent.of`, or of `subAgentTool` with a `role`. */

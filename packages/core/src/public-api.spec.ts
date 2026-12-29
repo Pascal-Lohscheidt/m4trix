@@ -18,11 +18,9 @@ import type {
   EventTransport,
   NetworkLogger,
   NetworkMetric,
-  NetworkMetricName,
   NetworkTracer,
   NetworkTraceStatus,
   Principal,
-  RunLifecycleEventName,
   RunMeta,
   RunOutcome,
   StoredEvent,
@@ -41,19 +39,13 @@ const expectedValues = [
   'AgentParamsError',
   'AskFailedError',
   'AskTimeoutError',
-  'ConfiguredChannel',
   'ChannelName',
   'ChildRunEnded',
   'ContextFold',
   'ContextFoldDefinitionError',
   'ContextStrategy',
   'ContextView',
-  'DEFAULT_RECONNECT_WINDOW',
-  'DEFAULT_RUN_IDLE_TIMEOUT',
-  'DEFAULT_RUN_MAX_DURATION',
-  'DEFAULT_STORE_TIMEOUT',
   'DependencyLayer',
-  'DependencyLayerInstanceTypeId',
   'EmitValidationError',
   'EventAggregator',
   'ExposeAuthError',
@@ -66,7 +58,6 @@ const expectedValues = [
   'ExpressEndpoint',
   'FetchEndpoint',
   'InvalidEventError',
-  'LayerName',
   'ModelError',
   'NetworkStoppedError',
   'NetworkStoreError',
@@ -74,7 +65,6 @@ const expectedValues = [
   'NoListenerError',
   'NonJsonPayloadError',
   'PositionNotFoundError',
-  'Proxy',
   'ReservedEventNameError',
   'RunCancelledError',
   'RunEndedError',
@@ -133,12 +123,10 @@ const expectedValues = [
   'isRetryableError',
   'mcpTools',
   'FoldCompactionError',
-  'foldCheckpointEventName',
   'isFoldCheckpointEvent',
   'noopNetworkTracer',
   'noopRunTraceScope',
   'postgresStoreSchema',
-  'registerCustomProxy',
   'registerSSEStream',
   'skills',
   'skillsFromDirectory',
@@ -162,8 +150,15 @@ const hiddenValues = [
   'PublishAndAwaitTimeoutError',
   'Skill',
   'SocketIoFactory',
-  // types only: `Agent.of(name)` and `network.start()` make them
+  'Proxy',
+  'registerCustomProxy',
+  // types only: `Agent.of(name)`, `AgentNetwork.setup` and `network.start()` make them
   'AgentBuilder',
+  'AgentNetworkBuilder',
+  'AgentToolCollection',
+  'ConfiguredChannel',
+  'LayerName',
+  'ProxyConsumer',
   'startNetwork',
   // generic names kept off the root: the strategies live on ContextStrategy
   'approxTokens',
@@ -173,6 +168,22 @@ const hiddenValues = [
   // internal helpers
   'ANSWER_TOOL_NAME',
   'ChatEventName',
+  'DEFAULT_FOLD_CACHE_MAX_ENTRIES',
+  'DEFAULT_FOLD_CACHE_TTL',
+  'DEFAULT_IN_MEMORY_STORE_MAX_CONTEXTS',
+  'DEFAULT_IN_MEMORY_STORE_TTL',
+  'DEFAULT_POSTGRES_SCHEMA',
+  'DEFAULT_RECONNECT_WINDOW',
+  'DEFAULT_RUN_IDLE_TIMEOUT',
+  'DEFAULT_RUN_LIMITS',
+  'DEFAULT_RUN_MAX_DEPTH',
+  'DEFAULT_RUN_MAX_DURATION',
+  'DEFAULT_RUN_MAX_EVENTS',
+  'DEFAULT_RUN_MAX_RUNS',
+  'DEFAULT_STORE_TIMEOUT',
+  'DependencyLayerInstanceTypeId',
+  'EventMetaSchema',
+  'RESERVED_EVENT_PREFIX',
   'ModelConversation',
   'renderMessages',
   'ContextFoldImpl',
@@ -182,6 +193,8 @@ const hiddenValues = [
   'addFolds',
   'assertCompactable',
   'compactor',
+  'consoleTracer',
+  'consoleTracerLayer',
   'encodeFoldCheckpointState',
   'restoreFoldCheckpoint',
   'agentFailureOutcome',
@@ -198,12 +211,15 @@ const hiddenValues = [
   'createProxyExposeContext',
   'createView',
   'foldAccessors',
+  'foldCheckpointEventName',
   'foldDefinitionError',
   'givenJsonSchema',
   'guardNetworkTracer',
   'inputSchemaOf',
   'inspectEventPlane',
+  'isDependencyLayerInstance',
   'isEventDefinition',
+  'isReservedEventName',
   'isSegmentedFold',
   'isSegmentedState',
   'keepFromIndex',
@@ -269,10 +285,6 @@ describe('public API', () => {
     ]);
   });
 
-  test('Proxy offers sse and custom; Kafka and Socket.IO are not built in', () => {
-    expect(Object.keys(root.Proxy).sort()).toEqual(['custom', 'sse']);
-  });
-
   test('the setup context has no spawner', () => {
     expectTypeOf<AgentNetworkSetupContext>().not.toHaveProperty('spawner');
     expectTypeOf<'spawner-listen-not-accepted'>().not.toMatchTypeOf<WiringErrorCode>();
@@ -289,12 +301,10 @@ describe('public API', () => {
     expectTypeOf<EventHistory>().toBeObject();
     expectTypeOf<NetworkLogger>().toBeObject();
     expectTypeOf<NetworkMetric>().toHaveProperty('name');
-    expectTypeOf<NetworkMetricName>().toBeString();
     expectTypeOf<NetworkTracer>().toHaveProperty('onRunStart');
     expectTypeOf<NetworkTraceStatus>().toEqualTypeOf<'ok' | 'error' | 'cancelled'>();
     expectTypeOf<Principal>().toHaveProperty('id');
     expectTypeOf<AuthResult>().toBeObject();
-    expectTypeOf<RunLifecycleEventName>().toBeString();
     expectTypeOf<RunOutcome>().toBeObject();
     expectTypeOf<DependencyLayerDef<'Db', { query: () => void }, typeof root.S.String>>()
       .toHaveProperty('_tag')

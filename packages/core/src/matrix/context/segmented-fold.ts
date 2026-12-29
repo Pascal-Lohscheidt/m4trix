@@ -1,6 +1,7 @@
 import { Schema as S } from 'effect';
 import type { EventEnvelope } from '../agent-builder.js';
-import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
+import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import {
   type AnyContextFold,
   type ContextFoldBase,
@@ -48,12 +49,6 @@ export type AnySegmentedState = SegmentedState<unknown, unknown>;
 
 /** The segment type of a segmented state. */
 export type SegmentOf<State extends AnySegmentedState> = State['segments'][number];
-
-/** The segment data type of a segmented state. */
-export type SegmentDataOf<State extends AnySegmentedState> = SegmentOf<State>['data'];
-
-/** The summary type of a segmented state (`never` for a fold without one). */
-export type SummaryOf<State extends AnySegmentedState> = Exclude<State['summary'], undefined>;
 
 type IsStringLiteral<T> = [T] extends [never]
   ? false
@@ -273,9 +268,9 @@ export interface AnySegmentedFold<Data = unknown, Tag extends string = string, S
 /** `attach` options as the runtime sees them (validated by `SegmentedFoldImpl#attach`). */
 type RuntimeAttachOptions = {
   readonly kind?: string;
-  readonly to: (envelope: EnvelopeLike) => string;
+  readonly to: (envelope: Envelope) => string;
   readonly onMissing?: string;
-  readonly update: (data: unknown, envelope: EnvelopeLike) => unknown;
+  readonly update: (data: unknown, envelope: Envelope) => unknown;
 };
 
 const DEFAULT_TAG = '_tag';
@@ -307,7 +302,7 @@ class SegmentedFoldImpl extends ContextFoldImpl {
     return new SegmentedFoldImpl(definition, this.tag) as this;
   }
 
-  open(event: EventDef, segment: (envelope: EnvelopeLike) => Segment<unknown>): this {
+  open(event: EventDef, segment: (envelope: Envelope) => Segment<unknown>): this {
     this.assertHandlerArguments('.open()', event, segment);
     return this.handle('.open()', event, (state, envelope) => {
       const { id, data } = segment(envelope);

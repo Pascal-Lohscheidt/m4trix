@@ -103,8 +103,6 @@ export type NetworkMetric =
       { readonly fold: string; readonly reason: 'decode' | 'checkpoint' | 'missing-segment' }
     >;
 
-export type NetworkMetricName = NetworkMetric['name'];
-
 /** Receives the network's metrics (see `NetworkMetric`). */
 export type NetworkMetricHandler = (metric: NetworkMetric) => void;
 

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import {
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
 } from '../io/proxy-consumer.js';
 import { InvalidEventError } from '../validation.js';
@@ -300,13 +300,9 @@ describe('an event that is published for a run in another process', () => {
     const handle = app.expose(registerSSEStream({ triggerEvents: [Say] }));
     let proxy: ProxyExposeContext<never, { channel?: string }> | undefined;
     app.expose(
-      registerCustomProxy({
-        kind: 'sse',
-        options: {},
-        expose: (context: NonNullable<typeof proxy>) => {
-          proxy = context;
-          return handle;
-        },
+      defineProxyKind('sse').register({}, (context: NonNullable<typeof proxy>) => {
+        proxy = context;
+        return handle;
       }),
     );
     return { handle, inbound: (proxy as NonNullable<typeof proxy>).publishInbound };

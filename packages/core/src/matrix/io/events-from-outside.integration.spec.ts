@@ -13,7 +13,7 @@ import { ChannelName } from '../identifiers/channel-name.js';
 import { InvalidEventError } from '../validation.js';
 import {
   type ProxyExposeContext,
-  registerCustomProxy,
+  defineProxyKind,
   registerSSEStream,
   type SseProxyHandle,
 } from './proxy-consumer.js';
@@ -85,13 +85,9 @@ beforeEach(async () => {
   app = await network.start();
   handle = app.expose(registerSSEStream());
   app.expose(
-    registerCustomProxy({
-      kind: 'sse',
-      options: {},
-      expose: (context: typeof proxy) => {
-        proxy = context;
-        return handle;
-      },
+    defineProxyKind('sse').register({}, (context: typeof proxy) => {
+      proxy = context;
+      return handle;
     }),
   );
 });

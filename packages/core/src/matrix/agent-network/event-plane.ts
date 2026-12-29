@@ -15,7 +15,6 @@ import * as Duration from 'effect/Duration';
 import { createFoldCache } from '../context/fold-cache.js';
 import { type FoldCheckpointPayload, isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import type { FoldCacheEntry } from '../context/fold-reader.js';
-import { assertDuration } from '../duration.js';
 import { inSpan } from '../spans.js';
 import {
   guardNetworkTracer,
@@ -62,7 +61,6 @@ import {
 import { createEventHistory, type EventHistory, type HistoryScope, storeKeyOf } from './history.js';
 import {
   closeLastWords,
-  isLastWord,
   type LastWords,
   lastWordsPublished,
   markLastWord,
@@ -78,7 +76,6 @@ import {
   setPlaneInternals,
   type TrackedRun,
 } from './plane-internals.js';
-import { type AskTimeoutError, awaitReplyWithin } from './replies.js';
 import { outcomeOf, type RunData, runDataOf } from './run-data.js';
 import {
   ConversationBusyError,
@@ -203,16 +200,6 @@ export type EventPlane = {
     envelope: Envelope,
   ) => Effect.Effect<boolean, PublishError>;
   /**
-   * Like `publishToChannels`, then waits for a reply `match` accepts; fails with
-   * `AskTimeoutError` after `timeout` (default 30 seconds).
-   */
-  readonly publishAndAwait: (
-    channels: readonly ConfiguredChannel[],
-    envelope: Envelope,
-    match: (reply: Envelope) => boolean,
-    options?: { timeout?: Duration.Input },
-  ) => Effect.Effect<Envelope, AskTimeoutError | PublishError>;
-  /**
    * Subscribes to the events published to `channel` from now on; with a `filter`, to those it
    * accepts. A slow reader holds back nobody: once 1000 events wait for it, it gets no more, and
    * after those it fails with `SlowReaderError`.
@@ -262,8 +249,6 @@ const DEFAULT_CAPACITY = 16;
 /** How many events may wait for a reader of a channel (`subscribe`) before it is ended. */
 const EVENTS_WAITING = 1_000;
 
-/** Default `timeout` of `publishAndAwait`: who waits from outside is in no run that could end. */
-const DEFAULT_REPLY_TIMEOUT = '30 seconds';
 
 /** Upper bound `endRun` waits for aborted invocations: for their tracing, and their last words. */
 const SETTLE_TIMEOUT = Duration.seconds(5);
@@ -1154,8 +1139,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     type PublishOptions = {
       /** From outside: waits for room in a full mailbox (see `OfferToMailbox`). */
       readonly waitForRoom: boolean;
-      /** Runs once the run has taken the event, while it still counts as going on in it. */
-      readonly onTaken?: (run: RunRecord) => void;
       /** Runs once the event is told to who listens: a durable one when it is stored. */
       readonly onStored?: () => void;
       /** It is also taken when the run was cancelled, as one of its last words. */
@@ -1258,7 +1241,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         if (run.isHandedOver && isRuntimes && isRunLifecycleEnvelope(envelope)) {
           return Effect.succeed(false);
         }
-        const { waitForRoom, onTaken, onStored, toAgents = !isRuntimes } = options;
+        const { waitForRoom, onStored, toAgents = !isRuntimes } = options;
         const { start } = run;
         const isStart = start !== undefined && start.id === envelope.meta.eventId;
         // The run's end is its last event: nothing is added to one that is over. Only the runtime
@@ -1279,7 +1262,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           return failOnLimit(envelope.meta, exceeded).pipe(Effect.as(false));
         }
         if (lastWords) markLastWord(lastWords, envelope);
-        onTaken?.(run);
         if (isRunEndEnvelope(envelope)) run.isClosed = true;
         options.takenBy?.delivered.add(envelope);
         // A fold checkpoint is published to no channel: stored and traced (once, with channel
@@ -1432,9 +1414,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
     const publishToChannels = (
       targetChannels: readonly ConfiguredChannel[],
       envelope: Envelope,
-      options?: Omit<PublishOptions, 'waitForRoom'>,
     ): Effect.Effect<boolean, ConversationBusyError> =>
-      inPublishSpan(publishFromOutside(namesOf(targetChannels), envelope, options), envelope);
+      inPublishSpan(publishFromOutside(namesOf(targetChannels), envelope), envelope);
 
     /** `publishTo` for what comes from the runtime or from the agents of the run. */
     const publishToChannelsWith = (
@@ -1443,44 +1424,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       options: PublishOptions,
     ): Effect.Effect<boolean> =>
       inPublishSpan(publishTo(namesOf(targetChannels), envelope, options), envelope);
-
-    const publishAndAwait = (
-      targetChannels: readonly ConfiguredChannel[],
-      envelope: Envelope,
-      match: (reply: Envelope) => boolean,
-      options?: { timeout?: Duration.Input },
-    ): Effect.Effect<Envelope, AskTimeoutError | ConversationBusyError> =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const timeout = options?.timeout ?? DEFAULT_REPLY_TIMEOUT;
-          assertDuration(timeout, 'publishAndAwait: timeout');
-          // Stamped first: the transport tells the request from its replies by `eventId`.
-          const request = stampEnvelope(envelope, yield* Clock.currentTimeMillis);
-          // Noted before the transport has them, which may hand on copies.
-          const lastWords = new Set<string | undefined>();
-          const noteLastWord = (event: Envelope): void => {
-            if (isLastWord(event)) lastWords.add(event.meta.eventId);
-          };
-          const reply = yield* transport.expectReply(
-            request,
-            (candidate) => !lastWords.has(candidate.meta.eventId) && match(candidate),
-          );
-          // The run it is an event of goes on for as long as its reply is waited for.
-          let asked: RunRecord | undefined;
-          yield* Effect.addFinalizer(() => {
-            asked?.listeners.delete(noteLastWord);
-            return asked ? finishWork(asked) : Effect.void;
-          });
-          yield* publishToChannels(targetChannels, request, {
-            onTaken: (run) => {
-              beginWork(run);
-              run.listeners.add(noteLastWord);
-              asked = run;
-            },
-          });
-          return yield* awaitReplyWithin(reply, request.name, timeout);
-        }),
-      );
 
     const shutdown = Effect.suspend(() => {
       shutDown = true;
@@ -1913,8 +1856,6 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       publish: (channel, envelope) => external(envelope, (event) => publish(channel, event)),
       publishToChannels: (targetChannels, envelope) =>
         external(envelope, (event) => publishToChannels(targetChannels, event)),
-      publishAndAwait: (targetChannels, envelope, match, options) =>
-        external(envelope, (event) => publishAndAwait(targetChannels, event, match, options)),
       subscribe,
       history: (scope) => createEventHistory(store, scope),
       shutdown,

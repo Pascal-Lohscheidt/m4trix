@@ -917,7 +917,6 @@ describe('exports', () => {
       SegmentedContextView<Entry, string>
     >();
     expectTypeOf<Root.ViewResult<State>>().toEqualTypeOf<ViewResult<State>>();
-    expectTypeOf<Matrix.ViewNeedsMeasure>().toEqualTypeOf<ViewNeedsMeasure>();
     expectTypeOf<Root.ContextViewBuilder>().toEqualTypeOf<ContextViewBuilder>();
     expectTypeOf(ContextView).toEqualTypeOf<Matrix.ContextViewBuilder>();
     expectTypeOf<Root.ViewReadOptions>().toEqualTypeOf<ViewReadOptions>();

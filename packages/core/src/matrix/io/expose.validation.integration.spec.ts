@@ -13,7 +13,7 @@ import { noopRunTraceScope } from '../tracing/network-tracer.js';
 import type { ValidationIssue } from '../validation.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
 import { FetchEndpoint } from './adapters/fetch-endpoint.js';
-import { ExposeValidationError, type ExposeValidationErrorBody } from './expose-errors.js';
+import { ExposeValidationError } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream } from './types.js';
 
@@ -713,10 +713,7 @@ describe('inbound payload validation', () => {
   test('types', () => {
     expectTypeOf<ExposeValidationError['status']>().toEqualTypeOf<400>();
     expectTypeOf<ExposeValidationError['issues']>().toEqualTypeOf<ReadonlyArray<ValidationIssue>>();
-    expectTypeOf<
-      ReturnType<ExposeValidationError['toJSON']>
-    >().toEqualTypeOf<ExposeValidationErrorBody>();
-    expectTypeOf<ExposeValidationErrorBody>().toEqualTypeOf<{
+    expectTypeOf<ReturnType<ExposeValidationError['toJSON']>>().toEqualTypeOf<{
       readonly error: 'invalid_request';
       readonly issues: ReadonlyArray<ValidationIssue>;
     }>();
