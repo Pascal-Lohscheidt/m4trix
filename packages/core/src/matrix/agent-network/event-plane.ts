@@ -1633,8 +1633,8 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
 
     /**
      * To be called before a run ends that waits for its turn, and whose event another process has as
-     * well. That one is kept from beginning it, unless it is only here that nothing becomes of it: then
-     * it is the run of that process.
+     * well. That one is kept from beginning it, unless it is only here that nothing becomes of it, as
+     * the app stops: then it is the run of that process.
      */
     const endShared = (
       { runId, contextId }: RunMeta,
@@ -1644,14 +1644,13 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       requested: RunOutcome,
     ): Effect.Effect<unknown> => {
       const itself = { runId, contextId, startId: start.id };
-      const isCancelled =
-        requested.status === 'cancelled' && requested.payload.reason !== 'shutdown';
-      return !isCancelled && (place.isCopy || place.isReport)
+      const reason = requested.status === 'cancelled' ? requested.payload.reason : undefined;
+      run.isLeftInLine = reason === 'shutdown' && place.isSent();
+      const isOnlyHere = reason === undefined || reason === 'shutdown';
+      return run.isLeftInLine || (isOnlyHere && (place.isCopy || place.isReport))
         ? becomeEarlier(runId, run, start, itself)
         : Effect.flatMap(
-            Effect.promise(() =>
-              place.withdraw(isCancelled ? requested.payload.reason : 'shutdown'),
-            ),
+            Effect.promise(() => place.withdraw(reason ?? 'shutdown')),
             (faster) => (faster ? becomeEarlier(runId, run, start, faster) : Effect.void),
           );
     };
@@ -1753,7 +1752,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             ...metaOfPrincipal(run.owner?.principalId),
             takenId: run.earlier?.isTaker ? run.earlier.startId : undefined,
           });
-          return run.isHandedOver ? handedOver(elsewhere) : elsewhere;
+          return run.isHandedOver || run.isLeftInLine ? handedOver(elsewhere) : elsewhere;
         },
         isHandedOver: () => run.isHandedOver,
         isDuplicate: () => run.earlier !== undefined && run.earlier.startId !== run.start?.id,

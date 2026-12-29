@@ -158,6 +158,11 @@ export type RunRecord = {
    * started it. Only its handle and its streams say how it ended.
    */
   neverBegan: boolean;
+  /**
+   * The app stops while it waits, and another process has its event as well: there it waits on, and
+   * begins or goes into a run.
+   */
+  isLeftInLine: boolean;
   /** While it waited, another process began one with its key: it is that one from then on. */
   earlier: EarlierRun | undefined;
   /** What processes before this one have done of it; `undefined` for a run that began in this one. */
@@ -328,6 +333,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   queuedAs: undefined,
   endsAtStart: [],
   neverBegan: false,
+  isLeftInLine: false,
   earlier: undefined,
   resumed: undefined,
   behind: undefined,

@@ -889,16 +889,18 @@ describe('a message that steers elsewhere, and is cancelled while it waits', () 
 });
 
 describe('a message that steers elsewhere, when one of the apps is stopped', () => {
-  it('is cancelled with the app that it was sent to', async () => {
+  it('goes into the run all the same when the app that it was sent to is stopped', async () => {
     const { shared, one, other, run } = await twoProcesses();
-    const steering = other.app.start(say('2'), steer());
+    const steering = other.app.start(say('2'), steer({ runId: 'mine' }));
     await until(() => expect(waitingIn(one)).toEqual(['2']));
     await soon(other.stop());
-    expect(await soon((await soon(steering)).outcome())).toEqual(cancelledWith('shutdown'));
+    const outcome = await soon((await soon(steering)).outcome().catch((error: unknown) => error));
+    expect(outcome).toBeInstanceOf(NetworkStoppedError);
+    expect(outcome).toMatchObject({ goesOnElsewhere: true });
     one.releaseAll();
     await soon(run.outcome());
     await expectNothingLeft(one);
-    expect(await logOf(shared)).toEqual(oneOnly);
+    expect(await logOf(shared)).toEqual(oneRun);
   });
 
   it('goes into the run that is handed over when its own app is stopped', async () => {

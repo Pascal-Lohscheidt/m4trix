@@ -247,7 +247,7 @@ Starts no more runs, waits for those that are going on, leaves the rest to anoth
 - **`drain`** is how long the runs that go on have to end here. By default no time at all.
 - **What still goes on then** moves to another process, which goes on with it at once. This needs a [store that several processes share](#with-several-servers), and [`recovery`](#recovery), which is on by default. Without them, these runs are cancelled with the reason `shutdown`, and agents have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
 - **Who waits here for a run that has moved** gets a [`NetworkStoppedError`](errors.md#runs) from `app.run` and `outcome()`, with `goesOnElsewhere: true`. `run.events()` ends.
-- **Runs that wait for their turn** are cancelled at once, also with a `drain`.
+- **Runs that wait for their turn** are cancelled at once, also with a `drain`. An event that [steers](#when-the-conversation-is-busy) a run on another server waits on there.
 - **[Detached runs](agent.md#detached-runs)** are runs like all others. When one ends while the app stops, another process tells an agent of it. Without a store that others share, only a run that still goes on in its conversation is told. Otherwise nobody is, and a warning in the log says so.
 - **It ends** 10 seconds after `drain` at the latest when runs move, also when an agent ignores its `signal` or the store does not answer.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.

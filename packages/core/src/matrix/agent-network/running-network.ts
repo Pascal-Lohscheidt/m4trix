@@ -239,8 +239,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    */
   fold<F extends AnyContextFold>(fold: F, scope: ConversationScope): Promise<FoldReadStateOf<F>>;
   /**
-   * Stops the network: it starts no new runs, cancels those that wait for their turn, gives those
-   * going on up to `drain` to end (default: no time), and releases everything, so a script can exit.
+   * Stops the network: it starts no new runs, cancels those that wait for their turn (an event that
+   * steers a run of another process waits on there), gives those going on up to `drain` to end
+   * (default: no time), and releases everything, so a script can exit.
    *
    * What becomes of the runs that go on after that depends on who else could carry them on:
    *

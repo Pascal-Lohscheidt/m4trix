@@ -1051,7 +1051,8 @@ describe('steering and what goes wrong', () => {
     await talk.expectNothingLeft();
   });
 
-  test('app.stop() stops those that wait', async () => {
+  // Between processes it goes on in the other one: see `steer-elsewhere`.
+  test.skipIf(areTalksShared())('app.stop() stops those that wait', async () => {
     const talk = await open();
     const first = await talk.busyWith('1');
     const steering = talk.app.start(say('2'), steer());

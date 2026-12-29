@@ -137,9 +137,10 @@ describe.each(ways)('a page while a new version is deployed, %o', ({ follow, isL
 });
 
 /** The turn goes on at `c`, all that is sent gets to `a`, and all lines are at `b`. */
-async function threeServers(follow: boolean) {
+async function threeServers(follow: boolean, whenBusy: 'queue' | 'steer' = 'queue') {
   const { script, answer } = answersOnCue();
   const shop = await openShop(['a', 'b', 'c'], script, {
+    endpoint: { whenBusy },
     balancer: ({ headers }, servers) =>
       servers.find((name) => name.includes(headers.has('last-event-id') ? 'b' : 'a')) as string,
   });
@@ -176,6 +177,36 @@ test.each([
   expect(page.last()).toEqual(both);
   expect(page.statuses()).toEqual(['running', 'ready']);
   expect(got.map(({ by }) => by)).toEqual(['a', 'new a']);
+});
+
+describe('a message that waits on a server that stops, and is to go into the turn at another one', () => {
+  test.each([false, true])('does so, once, when follow is %s', async (follow) => {
+    const { page, answer, deploy } = await threeServers(follow, 'steer');
+    await deploy('a');
+    // The page asks what has become of it, and is told that there is somebody who has it.
+    await wait(2_000);
+    answer('First');
+    answer('Second');
+    await page.untilSays('re: Second');
+    await page.untilStatus('ready');
+    expect(page.last()).toEqual(both);
+    expect(page.statuses()).toEqual(['running', 'ready']);
+  });
+
+  test('also when nobody looks at the page any more', async () => {
+    const { page, answer, deploy, serverOf } = await threeServers(false, 'steer');
+    page.chat.close();
+    await deploy('a');
+    answer('First');
+    answer('Second');
+    await vi.waitFor(async () => {
+      const { events } = await serverOf('b').app.history({ contextId: '42' }).context();
+      const said = events.flatMap(({ name, payload }) =>
+        name === ChatEventName.assistantMessage ? (payload as { text: string }).text : [],
+      );
+      expect(said.at(-1)).toBe('re: Second');
+    }, 15_000);
+  });
 });
 
 test.each([

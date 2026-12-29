@@ -228,6 +228,8 @@ export type RunPlace = {
   readonly takeFrom: (from: RunPlace, event?: StoredEvent) => Promise<void>;
   /** Another process has the event as well, or had: its run may take it, and may begin with it. */
   readonly isShared: () => boolean;
+  /** This process has sent it there. */
+  readonly isSent: () => boolean;
   /** This is what another process has sent (see `PlaceRequest.copy`). */
   readonly isCopy: boolean;
   /** That may still be, so nobody can say here that the run does not begin (see `withdraw`). */
@@ -344,7 +346,6 @@ type Place = RunPlace & {
    * before: what becomes of it is seen in the conversation.
    */
   readonly send: (runId: string, watch: () => Promise<void>) => Promise<void>;
-  readonly isSent: () => boolean;
   /** It is known what has become of its event, so others may forget it. */
   readonly decide: () => void;
   /** Tells other processes that they need not wait for a run to take its event any more. */
