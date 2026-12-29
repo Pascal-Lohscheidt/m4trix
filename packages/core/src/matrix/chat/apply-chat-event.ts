@@ -174,11 +174,11 @@ function queued(messages: Messages, { payload, meta }: ChatEventLike): Messages 
 /** The chat without the message at its end, and what that seemed to cut short goes on. */
 const withoutEnd = (messages: Messages): Messages =>
   changeReplies(messages.slice(0, -1), (reply) => {
-    if (reply.status !== 'interrupted') return reply;
+    if (reply.status !== 'unfinished') return reply;
     const step = reply.parts[reply.parts.length - 1]?.messageId;
     const parts = reply.parts.map((part): Part => {
       if (part.type !== 'tool-call' || part.messageId !== step) return part;
-      if (part.state === 'interrupted') return { ...part, state: 'running' };
+      if (part.state === 'outcome-unknown') return { ...part, state: 'running' };
       if (part.state !== 'refused' || part.approved === false) return part;
       return { ...part, state: part.approved ? 'approved' : 'awaiting-approval' };
     });
@@ -247,7 +247,7 @@ function inSubAgent(messages: Messages, event: ChatEventLike): Messages {
       const before = part.messages ?? [];
       const isCaller = mayBeCaller && part.toolCallId === toolCallId;
       // The sub-agent was cut short with its call, unless it goes on without it.
-      const isCutShort = part.state === 'failed' || part.state === 'interrupted';
+      const isCutShort = part.state === 'failed' || part.state === 'outcome-unknown';
       if (isCaller && isCutShort && !isDetached) return messages;
       const after = isCaller ? inItsConversation(before, event) : inSubAgent(before, event);
       if (after === before) {
@@ -387,7 +387,7 @@ function behind(messages: Messages, message: ChatMessage): Messages {
     const isRead = isReader(reply);
     // One of which nothing is there yet that lasts may still have none in the end.
     if (isRead && reply.parts.every(isStreaming)) return reply;
-    const next = isRead && reply.status === 'running' ? 'done' : 'interrupted';
+    const next = isRead && reply.status === 'running' ? 'done' : 'unfinished';
     const status = isOver(reply.status) ? reply.status : next;
     return { ...reply, parts: closed(reply.parts, isRead), status };
   });
@@ -518,14 +518,14 @@ function toolFinished(
   messages: Messages,
   result: Result & {
     readonly refused?: boolean;
-    readonly interrupted?: boolean;
+    readonly outcomeUnknown?: boolean;
     readonly background?: boolean;
   },
 ): Messages {
   return changeCall(messages, result.toolCallId, (call) => {
     if (call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)) return call;
     if (result.refused) return call.state === 'refused' ? call : { ...call, state: 'refused' };
-    if (result.interrupted) return cutShort(call, 'interrupted');
+    if (result.outcomeUnknown) return cutShort(call, 'outcome-unknown');
     if (result.background) return { ...call, state: 'done', background: 'running' };
     const finished = { ...call, output: result.output };
     return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
@@ -698,18 +698,19 @@ function closed(parts: ReadonlyArray<Part>, goesOn = false): ReadonlyArray<Part>
     if (part.state === 'awaiting-approval' || part.state === 'approved') {
       return { ...part, state: 'refused' };
     }
-    return part.state === 'running' && !goesOn ? cutShort(part, 'interrupted') : part;
+    return part.state === 'running' && !goesOn ? cutShort(part, 'outcome-unknown') : part;
   });
 }
 
 /** A call that nothing came of, and with it the sub-agents whose own ends the stream may not have. */
-function cutShort(call: ChatToolPart, state: 'failed' | 'interrupted'): ChatToolPart {
+function cutShort(call: ChatToolPart, state: 'failed' | 'outcome-unknown'): ChatToolPart {
+  const status: ChatAssistantMessage['status'] = state === 'failed' ? state : 'unfinished';
   const messages = (call.messages ?? [])
     .flatMap((message) => withoutStreamed([message]))
     .map((message) =>
       message.role === 'user' || isOver(message.status)
         ? message
-        : { ...message, parts: closed(message.parts), status: state },
+        : { ...message, parts: closed(message.parts), status },
     );
   return withMessages({ ...call, state }, messages);
 }

@@ -677,7 +677,7 @@ describe('a run that is left to others by itself', () => {
     const { ownership, inner, heartbeat, lost, root, other, child } = await begin();
     expect(await ownership.leave(root)).toBe(true);
     for (const run of [root, child]) {
-      expect(await inner.get(run.key, run.runId)).toMatchObject({ epoch: 1, abandoned: true });
+      expect(await inner.get(run.key, run.runId)).toMatchObject({ epoch: 1, claimable: true });
       expect(await ownership.isHeld(run)).toBe(false);
     }
     expect(ownership.isHeld(other)).toBe(true);
@@ -721,7 +721,7 @@ describe('a run that is left to others by itself', () => {
     isDown = false;
     expect(await ownership.leave(root)).toBe(true);
     expect(await inner.get(child.key, child.runId)).toMatchObject({ open: false });
-    expect(await inner.get(root.key, root.runId)).toMatchObject({ open: true, abandoned: true });
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ open: true, claimable: true });
   });
 
   it('is nothing to give up when all of it is over', async () => {
@@ -751,9 +751,9 @@ describe('a run that is left to others by itself', () => {
     expect(await ownership.leave(root)).toBe(false);
     expect(await ownership.leave(other)).toBe(false);
     expect(logger.error.mock.calls).toEqual([[expect.stringContaining('leave run a to'), down]]);
-    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: false });
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ claimable: false });
     await ownership.stop();
-    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: true });
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ claimable: true });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -765,7 +765,7 @@ describe('a run that is left to others by itself', () => {
     expect(ownership.isHeld(root)).toBe(true);
     expect(logger.error).not.toHaveBeenCalled();
     await ownership.stop();
-    expect(await inner.get(root.key, root.runId)).toMatchObject({ abandoned: true });
+    expect(await inner.get(root.key, root.runId)).toMatchObject({ claimable: true });
   });
 
   it('is nothing to talk about when that fails after all have been left', async () => {
@@ -792,7 +792,7 @@ describe('a run that is left to others by itself', () => {
     const { run: theirs } = await ownership.open({ ...newRun('a'), key }, () => {});
     expect(await ownership.leave(root)).toBe(true);
     expect(ownership.isHeld(theirs)).toBe(true);
-    expect(await inner.get(key, 'a')).toMatchObject({ abandoned: false });
+    expect(await inner.get(key, 'a')).toMatchObject({ claimable: false });
   });
 });
 
@@ -817,7 +817,7 @@ describe('a stopped app', () => {
     expect(vi.getTimerCount()).toBe(0);
 
     expect(await inner.get(first.key, 'a')).toMatchObject({ open: false });
-    expect(await inner.get(second.key, 'b')).toMatchObject({ open: true, abandoned: true });
+    expect(await inner.get(second.key, 'b')).toMatchObject({ open: true, claimable: true });
   });
 
   it('gives each its last chance, whatever becomes of the others', async () => {

@@ -527,7 +527,7 @@ describe('a sub-agent that does not get to its answer', () => {
     expect(performance.now() - askedAt).toBeLessThan(1_000);
     expect((await first.ended).outcome.status).toBe('cancelled');
     expect(signal.aborted).toBe(true);
-    expect(chat.calls().t1).toMatchObject({ state: 'interrupted' });
+    expect(chat.calls().t1).toMatchObject({ state: 'outcome-unknown' });
 
     const second = await chat.send(says('Once more'));
     expect(second.of(AssistantMessage)).toMatchObject([{ text: 'Fine.' }]);
@@ -645,7 +645,7 @@ describe('on the page', () => {
 
     expect((await run.ended).outcome).toMatchObject({ status: 'failed' });
     expect(chat.messages()[1]).toMatchObject({ status: 'failed' });
-    expect(chat.calls().t1).toMatchObject({ state: 'interrupted' });
+    expect(chat.calls().t1).toMatchObject({ state: 'outcome-unknown' });
     expect(JSON.stringify(chat.messages())).not.toMatch(/"running"|"streaming"/);
   });
 
@@ -679,7 +679,7 @@ describe('on the page', () => {
     await run.cancel();
     await run.ended;
 
-    expect(chat.calls().t1?.state).toBe('interrupted');
+    expect(chat.calls().t1?.state).toBe('outcome-unknown');
     expect(JSON.stringify(chat.messages())).not.toMatch(/"running"|"streaming"/);
   });
 });
@@ -782,7 +782,8 @@ describe('approvals', () => {
       description,
       model: child,
       tools: [look, codeTool({ tools: [refund], run })],
-      beforeTool: ({ toolName }) => (toolName === 'look' ? { approval: 'Really?' } : undefined),
+      beforeTool: ({ toolName }) =>
+        toolName === 'look' ? { needsApproval: 'Really?' } : undefined,
     });
     await (await chatWith(handsOut(['clerk', 'Pay']), clerk)).send(says('Go'));
 
@@ -792,12 +793,15 @@ describe('approvals', () => {
     });
   });
 
-  test('can be asked for before a sub-agent begins', async () => {
+  test.each([
+    ['always', true],
+    ['for some tasks', ({ task }: { task: string }) => task.includes('money')],
+  ])('can be asked for before a sub-agent begins: %s', async (_name, needsApproval) => {
     const child = strictModel(['Done.']);
     const clerk = subAgentTool('clerk', {
       description,
       model: child,
-      needsApproval: ({ task }) => task.includes('money'),
+      needsApproval,
     });
     expectTypeOf(clerk).toEqualTypeOf<SubAgentTool>();
     const chat = await chatWith(handsOut(['clerk', 'Send money']), clerk);

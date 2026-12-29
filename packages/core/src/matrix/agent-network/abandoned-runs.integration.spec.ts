@@ -466,7 +466,7 @@ describe('an end that the store did not take', () => {
     reads.state.isDown = false;
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(second.names()).toEqual(['go', 'step']);
-    expect(await shared.runs.get(key, 'mine')).toMatchObject({ open: true, abandoned: false });
+    expect(await shared.runs.get(key, 'mine')).toMatchObject({ open: true, claimable: false });
     second.leave();
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(await shared.stored()).toEqual(['go', 'step', 'm4trix:run.cancelled']);

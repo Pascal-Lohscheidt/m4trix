@@ -4,7 +4,7 @@ description: "Call a language model from an agent, stream its text to the client
 sidebarTitle: "Models: Calling, Streaming, Retry, Fallback"
 ---
 
-A `ChatModel` is a language model behind one function. Agents call it with `complete()` and never see an SDK, so you can change the provider, put a retry around it, or replace it with a script in a test.
+A `ChatModel` is a language model behind one function. Agents call it with `completeModel()` and never see an SDK, so you can change the provider, put a retry around it, or replace it with a script in a test.
 
 ## Create a model
 
@@ -28,7 +28,7 @@ The network streams both events to the client:
 
 In the browser, append the `answer-delta` texts, start again from an empty text when `attempt` goes up, and show the text of `answer` once it is there. Deltas are [transient](../api-reference/agent-network-event.md#transient-events): a client that reconnects may have missed some, and `answer` makes up for it.
 
-`complete()` rejects with the provider's error, and with `signal.reason` when the run is stopped. The request to the provider ends then too.
+`completeModel()` rejects with the provider's error, and with `signal.reason` when the run is stopped. The request to the provider ends then too.
 
 ## What comes back
 

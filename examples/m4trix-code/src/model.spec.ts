@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { complete, isRetryableError, type ModelRequest, withRetry } from '@m4trix/core';
+import { completeModel, isRetryableError, type ModelRequest, withRetry } from '@m4trix/core';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { openAIModel } from './model.js';
 
@@ -72,7 +72,7 @@ describe('openAIModel', () => {
       ),
     );
     const parts: string[] = [];
-    const answer = await complete(model, hi, { onText: (text) => parts.push(text) });
+    const answer = await completeModel(model, hi, { onText: (text) => parts.push(text) });
 
     expect(parts).toEqual(['Grüß', ' dich']);
     expect(answer.message.content).toEqual([
@@ -113,7 +113,7 @@ describe('openAIModel', () => {
         delta({}, 'tool_calls'),
       ),
     );
-    const { toolCalls, finishReason } = await complete(model, hi);
+    const { toolCalls, finishReason } = await completeModel(model, hi);
 
     expect(finishReason).toBe('tool-calls');
     expect(toolCalls).toEqual([
@@ -130,7 +130,7 @@ describe('openAIModel', () => {
       description: 'Reads a file',
       parameters: { type: 'object' as const, properties: { path: { type: 'string' } } },
     };
-    await complete(model, {
+    await completeModel(model, {
       system: 'You read files.',
       messages: [
         { role: 'user', content: [text('Read x'), text('and y')] },
@@ -188,7 +188,7 @@ describe('openAIModel', () => {
     const { model } = await serve();
     const file = { type: 'file' as const, data: 'aGk=', mediaType: 'image/png' };
     const request: ModelRequest = { messages: [{ role: 'user', content: [file] }] };
-    await expect(complete(model, request)).rejects.toThrow('only takes text');
+    await expect(completeModel(model, request)).rejects.toThrow('only takes text');
   });
 
   test('an error says what the server said, and whether to try again', async () => {
@@ -204,12 +204,12 @@ describe('openAIModel', () => {
       onRetry: ({ error }) => errors.push((error as Error).message),
     });
 
-    expect((await complete(retrying, hi)).text).toBe('Ok');
+    expect((await completeModel(retrying, hi)).text).toBe('Ok');
     expect(errors).toEqual([
       'The model API answered 429: Slow down',
       'The model API answered 502: <html>Bad gateway</html>',
     ]);
-    await expect(complete(retrying, hi)).rejects.toThrow('answered 401: Wrong key');
+    await expect(completeModel(retrying, hi)).rejects.toThrow('answered 401: Wrong key');
     expect(requests).toHaveLength(4);
   });
 
@@ -225,7 +225,7 @@ describe('openAIModel', () => {
       streams(part),
     );
     for (const message of ['Overloaded', 'terminated', 'before it was finished']) {
-      const error = await complete(model, hi).then(
+      const error = await completeModel(model, hi).then(
         () => undefined,
         (reason: Error) => reason,
       );
@@ -244,7 +244,7 @@ describe('openAIModel', () => {
     const reason = new Error('Enough');
     const onText = () => stop.abort(reason);
 
-    await expect(complete(model, hi, { signal: stop.signal, onText })).rejects.toBe(reason);
+    await expect(completeModel(model, hi, { signal: stop.signal, onText })).rejects.toBe(reason);
     await vi.waitFor(() => expect(closed).toHaveBeenCalled());
   });
 });

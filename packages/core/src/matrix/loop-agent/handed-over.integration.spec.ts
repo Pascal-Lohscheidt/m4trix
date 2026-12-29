@@ -48,7 +48,7 @@ const usual = Tool.of({ name: 'work', description: 'Works' })
   .emits([Note, Progress]);
 const kinds = {
   usual,
-  'rerun(false)': usual.rerun(false),
+  'rerunAfterCrash(false)': usual.rerunAfterCrash(false),
   'needsApproval()': usual.needsApproval(),
 };
 type Kind = keyof typeof kinds;
@@ -329,7 +329,7 @@ test('a hook has seen the result where the tool was at work, and is not asked ag
 });
 
 describe.each<Kind>([
-  'rerun(false)',
+  'rerunAfterCrash(false)',
   'needsApproval()',
 ])('a call of a tool, %s, that waits for the store to know of it', (kind) => {
   /** Stops the app then. */

@@ -175,7 +175,7 @@ const answerer = Agent.of('answerer')
 - **The same agent twice** in a network needs two names: `.produce(params, { name: 'other' })`. To give one agent more channels, chain the calls: `registerAgent(a).subscribe(x).subscribe(y)`. Registering it twice throws.
 - **`emit({ name, payload })`** still works. Its payload has to be a value now, not JSON.
 - **`new Agent(logic, params, …)`** and `AgentRuntimeOptions` are gone: use the builder.
-- **`agent.getListensTo()`** returns the definitions, not their names. `getListensToEvents()`, which did that, is gone.
+- **`agent.getListensTo()`** returns the definitions, not their names. `getListensToEvents()`, which did that, is gone. So are `getReplyEvents()` and `getTransientEvents()`: a definition has `transient` when it is.
 
 ### Waiting for a reply
 
@@ -390,7 +390,7 @@ The compiler does not find these. Go through the list once.
 - **An answer that goes over `maxTokens` or `maxCostUsd` counts,** when it ends the run and is emitted right after `reportUsage`. Before, the run failed, and the answer that was paid for was lost.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
-- **`m4trix:run.cancelled` has four more reasons:** `requested` for a stop button, `shutdown` when the network stops, `interrupted` when another run took its place, and `deleted` when its conversation was deleted.
+- **`m4trix:run.cancelled` has five more reasons:** `requested` for a stop button, `shutdown` when the network stops, `interrupted` when another run took its place, `deleted` when its conversation was deleted, and `parent-ended` for a child run whose parent is over.
 - **`m4trix:run.failed` has one more `kind`:** `abandoned`, when the server of a run is gone and no other one goes on with it.
 
 ### Requests and streams
@@ -445,7 +445,7 @@ Events that 0.18 stored are read as before. But 0.18 cannot read the new ones: i
 ## 7. Check that nothing is left
 
 ```bash
-grep -rnE "core/matrix|AgentFactory|NextEndpoint|emitAndAwait|registerAggregator|PublishAndAwaitTimeoutError|EventAggregatorInstance|Skill\.of|Done\.is|makeEffect|makeBoundEffect|decodePayload|network\.run\(|mapToEmit|getListensToEvents|publishAndAwait|registerCustomProxy|roxy\.custom\(|ProxyConsumer\.sse|PublishInboundOptions|timeoutMillis|DateFromSelf|optionalWith|NumberFromString|\.annotations\(|jsonSchema:" src
+grep -rnE "core/matrix|AgentFactory|NextEndpoint|emitAndAwait|registerAggregator|PublishAndAwaitTimeoutError|EventAggregatorInstance|Skill\.of|Done\.is|makeEffect|makeBoundEffect|decodePayload|network\.run\(|mapToEmit|getListensToEvents|getReplyEvents|getTransientEvents|publishAndAwait|registerCustomProxy|roxy\.custom\(|ProxyConsumer\.sse|PublishInboundOptions|timeoutMillis|DateFromSelf|optionalWith|NumberFromString|\.annotations\(|jsonSchema:" src
 ```
 
 Then run your tests, and send one request to each route.

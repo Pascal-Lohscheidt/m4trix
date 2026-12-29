@@ -39,7 +39,7 @@ export type RunRecord = RunRef & {
    * The run is open, but its owner's lease ran out or was released: nobody works on it until a
    * process of its network claims it. As of the moment of the answer, by the store's clock.
    */
-  readonly abandoned: boolean;
+  readonly claimable: boolean;
   /**
    * How often the run was claimed because its owner's lease had run out, i.e. how often the
    * process running it probably died. A claim after `release` (a deploy) does not count.
@@ -291,7 +291,7 @@ export interface RunLedger {
    * now: `owned` says which are left. A count rather than a flag, because an answer can get lost.
    *
    * Does not take back a lease that was given up with `release`, so a heartbeat that arrives late
-   * cannot undo a handover.
+   * cannot undo a handover. That counts as a lapse, too: `lapses` is at least 1 then.
    */
   heartbeat(beat: {
     readonly owner: string;
@@ -340,7 +340,7 @@ export interface RunLedger {
   /**
    * Gives up the tree of runs that `run` is a part of (its root run with all that were begun under
    * it), and nothing else: the owner keeps its lease and its other runs. Others can claim the tree at
-   * once, and it does not count as a crash. Until then it belongs to nobody. So it is `abandoned`,
+   * once, and it does not count as a crash. Until then it belongs to nobody. So it is `claimable`,
    * `owned` and `heartbeat` leave it out, and what the former owner still writes to it is refused.
    *
    * Does nothing for a run that is not open for that owner in that epoch: it may be repeated, also

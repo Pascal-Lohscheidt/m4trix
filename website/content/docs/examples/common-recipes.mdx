@@ -3,7 +3,7 @@ title: "Common Recipes"
 description: "Small networks to copy: a router, several opinions at once, a writer with a critic, progress for the screen, and a route that answers with JSON."
 ---
 
-Five small pieces to copy. They share two events, and `askModel` stands for a call of your model, for example with [`complete`](../guides/models.md#call-it-in-an-agent):
+Five small pieces to copy. They share two events, and `askModel` stands for a call of your model, for example with [`completeModel`](../guides/models.md#call-it-in-an-agent):
 
 ```ts
 const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));

@@ -156,15 +156,15 @@ describe('a run that takes its process down each time', () => {
     expect(crashes()).toBe(3);
   }, 60_000);
 
-  it.each([1, 2])('is given up after as many times as `maxAttempts` says (%i)', async (times) => {
-    const start = { recovery: { maxAttempts: times } };
+  it.each([1, 2])('is given up after as many times as `maxCrashes` says (%i)', async (times) => {
+    const start = { recovery: { maxCrashes: times } };
     const { ends, crashes } = await serve({ poison: poison() }, { start });
     expect(await ends()).toEqual({ poison: 'failed' });
     expect(crashes()).toBe(times);
   });
 
   it('does not take the others with it when it may do so only twice', async () => {
-    const start = { recovery: { maxAttempts: 2 } };
+    const start = { recovery: { maxCrashes: 2 } };
     const { ends } = await serve({ ...five(slow(MINUTE)), poison: poison() }, { start });
     expect(await ends()).toEqual({ ...fiveCompleted, poison: 'failed' });
   }, 60_000);

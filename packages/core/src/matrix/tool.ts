@@ -197,8 +197,8 @@ type ConstructorParams<
   /** Told to models instead of what the input schema gives. */
   jsonSchema?: ToolJsonSchema;
   approvalRule?: ApprovalRule<TInput, LayersFromDeps<TDeps>>;
-  /** What `.rerun()` was told. */
-  rerun?: boolean;
+  /** What `.rerunAfterCrash()` was told. */
+  rerunAfterCrash?: boolean;
 };
 
 /** Opt-in retries for a tool's execution errors (see `Tool#retry`). */
@@ -260,7 +260,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
    */
   needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
   /** See `ToolDefinition`. */
-  readonly rerun?: boolean;
+  readonly rerunAfterCrash?: boolean;
   /**
    * Runs the tool. Rejects with `ToolInputError`, `ToolExecutionError`, `ToolOutputError` or
    * `ToolTimeoutError`; when the call is cancelled (bound or per-call signal aborted) it rejects
@@ -355,10 +355,10 @@ export type ToolDefinition<
    */
   readonly agents?: ReadonlyArray<AnyAgent>;
   /**
-   * Whether a call runs again that was at work when its server died (see `Tool#rerun`). Not set: yes,
-   * unless somebody has approved the call.
+   * Whether a call runs again that was at work when its server died (see `Tool#rerunAfterCrash`).
+   * Not set: yes, unless somebody has approved the call.
    */
-  readonly rerun?: boolean;
+  readonly rerunAfterCrash?: boolean;
   /** Provider-neutral JSON Schema of the tool (name, description, input parameters). */
   toJsonSchema(): ToolJsonSchema;
   bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
@@ -629,7 +629,7 @@ export class AgentToolCollection<
    *
    * ```ts
    * const all = await tools.with([mcpTools(github)], { messages });
-   * const answer = await complete(model, { messages, tools: all.toJsonSchemas() }, { signal });
+   * const answer = await completeModel(model, { messages, tools: all.toJsonSchemas() }, { signal });
    * ```
    *
    * Rejects with the error of a source, and with a `ToolDefinitionError` when two tools share a
@@ -808,7 +808,7 @@ export class Tool<
     this._retry = params.retry;
     this._jsonSchema = params.jsonSchema;
     this._approvalRule = params.approvalRule;
-    this._rerun = params.rerun;
+    this._rerun = params.rerunAfterCrash;
   }
 
   private getState(): ConstructorParams<TInput, TOutput, TDeps, TEmits> {
@@ -824,7 +824,7 @@ export class Tool<
       retry: this._retry,
       jsonSchema: this._jsonSchema,
       approvalRule: this._approvalRule,
-      rerun: this._rerun,
+      rerunAfterCrash: this._rerun,
     };
   }
 
@@ -884,6 +884,7 @@ export class Tool<
   ): ToolDefinition<Record<string, unknown>, TOutput> {
     assertValidToolName(options.name);
     const jsonSchema = givenJsonSchema(options);
+    const { needsApproval, rerunAfterCrash } = options;
     return new Tool<Record<string, unknown>, TOutput>({
       name: options.name,
       description: options.description,
@@ -891,12 +892,16 @@ export class Tool<
       layers: [],
       emits: [],
       jsonSchema,
-      ...(options.needsApproval ? { approvalRule: options.needsApproval } : {}),
-      ...(options.rerun === undefined ? {} : { rerun: options.rerun }),
+      ...(needsApproval && { approvalRule: needsApproval === true ? () => true : needsApproval }),
+      ...(rerunAfterCrash !== undefined && { rerunAfterCrash }),
     }).define(options.execute);
   }
 
-  /** What the tool takes, an object schema. Models are told about it, and every call is checked. */
+  /**
+   * What the tool takes: an Effect schema of an object, such as `S.Struct({ city: S.String })`. Models
+   * are told about it, and every call is checked. For a JSON Schema, also one that `z.toJSONSchema`
+   * makes, there is {@link Tool.fromJsonSchema}.
+   */
   input<ISchema extends S.Constraint>(
     schema: ISchema,
   ): Tool<S.Schema.Type<ISchema>, TOutput, TDeps, TEmits> {
@@ -1045,12 +1050,12 @@ export class Tool<
    * ```ts
    * const pay = Tool.of({ name: 'pay', description: 'Pays an invoice' })
    *   .input(S.Struct({ invoice: S.String }))
-   *   .rerun(false)
+   *   .rerunAfterCrash(false)
    *   .define(({ input }) => bank.pay(input.invoice));
    * ```
    */
-  rerun(again: boolean): Tool<TInput, TOutput, TDeps, TEmits> {
-    return new Tool({ ...this.getState(), rerun: again });
+  rerunAfterCrash(again: boolean): Tool<TInput, TOutput, TDeps, TEmits> {
+    return new Tool({ ...this.getState(), rerunAfterCrash: again });
   }
 
   /** What the tool does. Without `.output()` its result has the type that `fn` returns. */
@@ -1083,15 +1088,15 @@ export class Tool<
     const decodeOutput = decodeWith(outputSchema);
     const { timeoutMs, approvalRule } = state;
     const retry = state.retry ?? { times: 0, baseMs: 0, factor: 1, maxMs: 0 };
-    const isRunAgain = state.rerun ?? (approvalRule ? false : undefined);
-    const rerun = isRunAgain === undefined ? {} : { rerun: isRunAgain };
+    const isRunAgain = state.rerunAfterCrash ?? (approvalRule ? false : undefined);
+    const rerunAfterCrash = isRunAgain === undefined ? {} : { rerunAfterCrash: isRunAgain };
 
     return {
       schema,
       dependencyLayers,
       emitEvents,
       replyEvents: state.replyEvents ?? [],
-      ...rerun,
+      ...rerunAfterCrash,
       toJsonSchema: () => structuredClone(jsonSchema),
       bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput> {
         const {
@@ -1259,7 +1264,7 @@ export class Tool<
         };
         return {
           schema,
-          ...rerun,
+          ...rerunAfterCrash,
           toJsonSchema: () => structuredClone(jsonSchema),
           needsApproval: async (input, callOptions) => {
             const decoded = decodeInput(input);

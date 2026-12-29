@@ -56,7 +56,7 @@ There are two ways, and one network can be used in both.
 
 <Snippet file="concepts/networks.mts" region="history" />
 
-**Stop it** when your program ends. `drain` gives the running answers time to finish. What is still going after that is cancelled.
+**Stop it** when your program ends. `drain` gives the running answers time to finish. What is still going after that is cancelled, or [goes on in another process](../guides/deployment.md#deploy-without-losing-a-turn) that has the same store.
 
 <Snippet file="concepts/networks.mts" region="stop" />
 

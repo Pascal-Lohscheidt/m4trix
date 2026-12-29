@@ -432,7 +432,7 @@ describe.each([
       await first.ended;
       expect(shownIn(chat)).toEqual([
         'user: Look',
-        'assistant: [look interrupted]',
+        'assistant: [look outcome-unknown]',
         'user: And again',
         'assistant: (cancelled)',
       ]);
@@ -446,7 +446,7 @@ describe.each([
     expect(model.requests).toHaveLength(2);
     expect(shownIn(chat)).toEqual([
       'user: Look',
-      'assistant: [look interrupted] (cancelled)',
+      'assistant: [look outcome-unknown] (cancelled)',
       'user: And again',
       'assistant: Good.',
     ]);

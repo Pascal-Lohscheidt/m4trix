@@ -151,7 +151,7 @@ describe('what an app that hands over does with others', () => {
     const stopped = second.app.stop({ drain: '1 minute' });
     await soon(first.app.stop());
     await wait(10 * SECOND);
-    expect(await servers.record('r')).toMatchObject({ epoch: 1, open: true, abandoned: true });
+    expect(await servers.record('r')).toMatchObject({ epoch: 1, open: true, claimable: true });
     door.open();
     await soon(stopped);
     const next = await servers.start(staff('new'));

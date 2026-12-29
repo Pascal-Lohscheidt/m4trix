@@ -444,7 +444,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     messages = applyChatEvent(messages, isLost ? { name: RunEndName.completed } : event);
     settleKnown();
     // A message on another server was first, and the page heard of that after the decision.
-    if (hasCall(messages, decidedBy({ event }), 'interrupted')) isStale = true;
+    if (hasCall(messages, decidedBy({ event }), 'outcome-unknown')) isStale = true;
     if (meta.parentRunId !== undefined || isChildContext(meta.contextId)) return;
     if (meta.sentAs) isTaken(meta.sentAs);
     if (isRunEnd(event)) end(event);

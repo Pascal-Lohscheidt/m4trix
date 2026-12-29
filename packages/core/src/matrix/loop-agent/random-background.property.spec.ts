@@ -344,7 +344,7 @@ test.each([
       // turn was stopped before it could say that it had begun them.
       for (const { toolCallId, state, background } of chat.calls('dig')) {
         const isLeft = untold.includes(toolCallId);
-        if (isLeft && state === 'interrupted') continue;
+        if (isLeft && state === 'outcome-unknown') continue;
         expect(background === 'running', `seed ${seed}, ${toolCallId}`).toBe(isLeft);
       }
       expect(JSON.stringify(page)).not.toMatch(/"(state|status)":"running"|"streaming"|isWaiting/);

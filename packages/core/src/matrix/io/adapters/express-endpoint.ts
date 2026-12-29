@@ -141,7 +141,7 @@ export const ExpressEndpoint = {
      * the run in whichever process it goes on (see `app.cancel`).
      */
     cancelHandler(options?: {
-      requestToRunId?: (req: ExpressRequest) => string | undefined;
+      requestToRunId?: (req: ExpressRequest) => string | null | undefined;
     }): ExpressHandler;
   } {
     const { requestToContextId, requestToRunId } = options;

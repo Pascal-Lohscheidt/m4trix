@@ -468,7 +468,7 @@ describe('the note of it', () => {
       const agentHas = work === untilAborted ? 0 : 5;
       expect(time).toBeGreaterThanOrEqual((agentHas + 1) * SECOND);
       expect(time).toBeLessThan((agentHas + 1.5) * SECOND);
-      expect(await servers.record('r')).toMatchObject({ abandoned: true });
+      expect(await servers.record('r')).toMatchObject({ claimable: true });
     }
   });
 

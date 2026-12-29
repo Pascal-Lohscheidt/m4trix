@@ -597,7 +597,7 @@ describe('the hooks of the agent', () => {
     const { chat } = await chatOf(first(digs('Whales?', 'Secrets?')), {
       tools: [research],
       beforeTool: ({ input }) =>
-        (input as { task: string }).task === 'Secrets?' ? { refuse: 'no' } : undefined,
+        (input as { task: string }).task === 'Secrets?' ? { block: 'no' } : undefined,
     });
     await (await chat.send(says('Go'))).outcome();
     expect(chat.calls('research')).toMatchObject([

@@ -106,7 +106,7 @@ That is the server of a whole chat: it loads, streams, goes on after a lost conn
 - **Agent networks.** Agents subscribe to channels and publish to channels. Each agent gets the events of a run in order, one at a time; different runs go on side by side.
 - **Types from schemas.** Events, tools and answers have a schema (`S`, from [Effect](https://effect.website/)) and are checked while running. The wiring is checked at setup.
 - **Tools** with checked input and output, timeouts, retries and approvals, for `LoopAgent` or for the SDKs of OpenAI, Anthropic and the AI SDK. Also from MCP servers and skills.
-- **Models.** `complete()` calls one, with retries and a second one to fall back on.
+- **Models.** `completeModel()` calls one, with retries and a second one to fall back on.
 - **Conversations.** `ContextFold` turns the events of a conversation into typed state. Views fit it into a model's window, and summaries replace the old part without losing events. `LoopAgent` does that by itself.
 - **Streaming.** A client that lost its connection goes on where it was (`Last-Event-ID`). Token deltas are streamed and never stored.
 - **On a server.** History per user, in memory or in Postgres; limits on time, events, tokens and cost; a tracer hook ([`@m4trix/tracing`](https://www.npmjs.com/package/@m4trix/tracing)), metrics and a logger.

@@ -110,7 +110,7 @@ const expectedValues = [
   'ToolTimeoutError',
   'aiSdkModel',
   'codeTool',
-  'complete',
+  'completeModel',
   'consoleNetworkLogger',
   'consoleNetworkTracer',
   'childContextPrefix',

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 import { AgentToolCollection, Tool } from '../tool.js';
 import { aiSdkModel } from './ai-sdk-model.js';
 import type { ChatModel, ModelMessage, ModelPart, ModelRequest } from './chat-model.js';
-import { complete } from './complete.js';
+import { completeModel } from './complete.js';
 import { isRetryableError } from './provider-errors.js';
 import { withRetry } from './retry.js';
 
@@ -472,7 +472,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
     ];
     const { model, calls } = setup((options) => (answers.shift() as Answer)(options));
 
-    const first = await complete(model, { ...request, tools: [search] });
+    const first = await completeModel(model, { ...request, tools: [search] });
     const stored = JSON.parse(JSON.stringify(first.message)) as ModelMessage;
 
     expect(stored).toStrictEqual({
@@ -503,7 +503,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
         ],
       },
     ];
-    await complete(model, { messages, tools: [search] });
+    await completeModel(model, { messages, tools: [search] });
 
     expect(plain(calls[1]?.prompt.slice(1))).toEqual([
       {
@@ -547,7 +547,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       ]),
     );
 
-    expect((await complete(model, request)).message.content).toEqual([
+    expect((await completeModel(model, request)).message.content).toEqual([
       { type: 'text', text: 'one' },
       { type: 'reasoning', text: 'hm' },
       { type: 'text', text: 'two' },
@@ -557,7 +557,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
   describe('tool calls', () => {
     const callsFor = async (...chunks: Chunk[]) => {
       const { model } = setup(answering([...chunks, finish('tool-calls')]));
-      return (await complete(model, { ...request, tools: [search] })).toolCalls;
+      return (await completeModel(model, { ...request, tools: [search] })).toolCalls;
     };
     const call = (toolCallId: string, toolName: string, input: string, more?: object): Chunk => ({
       type: 'tool-call',
@@ -605,7 +605,10 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       const tools = new AgentToolCollection([clock], {}, () => {});
       const { model, calls } = setup(answering([call('c1', 'clock', input), finish('tool-calls')]));
 
-      const { toolCalls } = await complete(model, { ...request, tools: tools.toJsonSchemas() });
+      const { toolCalls } = await completeModel(model, {
+        ...request,
+        tools: tools.toJsonSchemas(),
+      });
       expect(plain(calls[0]?.tools)).toMatchObject([
         { type: 'function', name: 'clock', inputSchema: clock.toJsonSchema().parameters },
       ]);
@@ -671,7 +674,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       const usage = { input: 100, output: 5, cacheRead: 60, cacheWrite: 30 };
       const { model } = setup(answering([finish('stop', usage)]));
 
-      expect((await complete(model, request)).usage).toEqual({
+      expect((await completeModel(model, request)).usage).toEqual({
         inputTokens: 100,
         outputTokens: 5,
         totalTokens: 105,
@@ -687,7 +690,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
         answering([finish('stop', { input: 10, output: 5, cacheRead: 60 }, metadata)]),
       );
 
-      expect((await complete(model, request)).usage).toEqual({
+      expect((await completeModel(model, request)).usage).toEqual({
         inputTokens: 100,
         outputTokens: 5,
         cacheReadTokens: 60,
@@ -699,7 +702,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
     test.skipIf(isNewer)('of Anthropic without a cache is what it is', async () => {
       const metadata = { anthropic: { cacheCreationInputTokens: null } };
       const { model } = setup(answering([finish('stop', { input: 10, output: 5 }, metadata)]));
-      expect((await complete(model, request)).usage).toMatchObject({ inputTokens: 10 });
+      expect((await completeModel(model, request)).usage).toMatchObject({ inputTokens: 10 });
     });
   });
 
@@ -865,7 +868,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       const added = vi.spyOn(signal, 'addEventListener');
       const removed = vi.spyOn(signal, 'removeEventListener');
 
-      await complete(model, request, { signal });
+      await completeModel(model, request, { signal });
 
       expect(calls[0]?.abortSignal?.aborted).toBe(false);
       expect(added).toHaveBeenCalled();
@@ -901,7 +904,7 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
 
       for (const experimental_transform of [undefined, spy, [spy]]) {
         const { model } = setup(answer, experimental_transform && { experimental_transform });
-        expect((await complete(model, request)).text).toBe('Hi');
+        expect((await completeModel(model, request)).text).toBe('Hi');
       }
       expect(seen.filter((type) => type === 'finish')).toHaveLength(2);
       // `afterEach` checks that nothing was printed.
@@ -909,14 +912,14 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
 
     test.runIf(isNewer && 'MockLanguageModelV4' in aiNextTest)('reach onWarning', async () => {
       const onWarning = vi.fn();
-      await complete(setup(answer, { onWarning }).model, request);
+      await completeModel(setup(answer, { onWarning }).model, request);
       expect(JSON.stringify(onWarning.mock.calls)).toContain('temperature is ignored');
     });
 
     test('reach the logger the SDK was given', async () => {
       const logger = vi.fn();
       Object.assign(globalThis, { AI_SDK_LOG_WARNINGS: logger });
-      await complete(setup(answer).model, request);
+      await completeModel(setup(answer).model, request);
       expect(JSON.stringify(logger.mock.calls)).toContain('temperature is ignored');
     });
   });

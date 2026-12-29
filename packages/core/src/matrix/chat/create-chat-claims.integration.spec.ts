@@ -243,7 +243,7 @@ describe('a message that is not taken, because a run of somebody else goes on', 
     expect(server.refunded).toEqual([]);
     expect(chat.getSnapshot().messages).toMatchObject([
       { role: 'user' },
-      { status: 'interrupted', parts: [{ state: 'refused' }] },
+      { status: 'unfinished', parts: [{ state: 'refused' }] },
       { role: 'user', parts: [{ text: 'Never mind' }] },
       { status: 'cancelled' },
     ]);

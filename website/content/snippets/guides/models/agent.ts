@@ -7,7 +7,7 @@ import {
   Agent,
   AgentNetworkEvent,
   type ChatModel,
-  complete,
+  completeModel,
   DependencyLayer,
   S,
 } from '@m4trix/core';
@@ -32,8 +32,8 @@ const gpt = aiSdkModel({ model: openai('gpt-6.3-astra'), streamText, jsonSchema 
 
 const model = withFallback(
   withRetry(claude, {
-    onRetry: ({ error, attempt, delay }) =>
-      console.warn(`Attempt ${attempt} failed, next one in ${delay} ms`, error),
+    onRetry: ({ error, attempt, delayMs }) =>
+      console.warn(`Attempt ${attempt} failed, next one in ${delayMs} ms`, error),
   }),
   withRetry(gpt, { attempts: 2 }),
 );
@@ -57,7 +57,7 @@ export const assistant = Agent.of('assistant')
   .dependsOn(Llm)
   .logic(async ({ triggerEvent, emit, layers, signal, reportUsage }) => {
     let attempt = 1;
-    const { text, usage } = await complete(
+    const { text, usage } = await completeModel(
       layers.Llm,
       {
         system: 'Answer in one paragraph.',

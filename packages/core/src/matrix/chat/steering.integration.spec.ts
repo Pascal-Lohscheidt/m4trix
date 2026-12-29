@@ -14,7 +14,7 @@ import type { AgentNetworkStore } from '../agent-network/stores/agent-network-st
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import type { ModelMessage } from '../model/chat-model.js';
-import { complete } from '../model/complete.js';
+import { completeModel } from '../model/complete.js';
 import { chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage } from './chat-message.js';
 import { type Chat, createChat } from './create-chat.js';
@@ -48,7 +48,7 @@ async function open(kind: string, store?: AgentNetworkStore) {
       const messages: ModelMessage[] = [{ role: 'user', content: triggerEvent.payload.text }];
       for (;;) {
         const messageId = crypto.randomUUID();
-        const { message, text } = await complete(
+        const { message, text } = await completeModel(
           model,
           { messages },
           { signal, onText: (delta) => emit(TextDelta.make({ messageId, text: delta })) },

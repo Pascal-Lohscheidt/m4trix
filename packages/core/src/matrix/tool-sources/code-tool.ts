@@ -63,8 +63,8 @@ cancelled. Count on nothing but JavaScript and \`tools\`: no imports, no network
  * fails, because nobody can be asked while the code waits.
  *
  * When the server dies while the code is at work, all of it runs again. It does not when one of
- * `tools` must not run twice (see `Tool#rerun`): then the model is told that nobody knows what the
- * code has done.
+ * `tools` must not run twice (see `Tool#rerunAfterCrash`): then the model is told that nobody knows
+ * what the code has done.
  *
  * **`run` executes code that nobody has read.** The model may have been talked into it by a web page
  * or a tool result, so take it for the code of an attacker. A sandbox that is safe

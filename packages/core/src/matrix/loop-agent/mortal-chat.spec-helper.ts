@@ -154,7 +154,7 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
       },
       lease: LEASE,
       // Some chats lose one server after the other, on purpose.
-      start: { recovery: { maxAttempts: Number.MAX_SAFE_INTEGER } },
+      start: { recovery: { maxCrashes: Number.MAX_SAFE_INTEGER } },
     });
     stop = () => {
       void process.app.stop().then(() => {
@@ -413,4 +413,6 @@ export const expectWhole = async (chat: MortalChat, { refused }: ReturnType<type
 };
 /** What came of each call, as the page shows it. */
 export const outputsOn = async (chat: MortalChat) =>
-  callsOn(await chat.page()).map(({ state, output }) => (state === 'interrupted' ? state : output));
+  callsOn(await chat.page()).map(({ state, output }) =>
+    state === 'outcome-unknown' ? state : output,
+  );

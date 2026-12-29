@@ -255,9 +255,9 @@ describe('who says that a call needs an approval', () => {
     const model = strictModel([{ toolCalls: [refunds(5), refunds(10), refunds(20)] }, 'Done.']);
     const beforeTool = vi.fn((call: { input: unknown }) => {
       const { amount } = call.input as { amount: number };
-      if (amount === 5) return { approval: 'A small one.' };
+      if (amount === 5) return { needsApproval: 'A small one.' };
       return amount === 10
-        ? { input: { amount: 9 }, approval: 'A fee is due.' }
+        ? { input: { amount: 9 }, needsApproval: 'A fee is due.' }
         : { input: { amount: 19 } };
     });
     const byRule = refundTool.needsApproval(({ amount }) => amount === 19).define(giveBack);

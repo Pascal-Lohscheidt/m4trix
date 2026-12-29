@@ -173,6 +173,9 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    *
    * Rejects, stopping nothing, when the store has no `deleteContext`, and with the error of the store
    * when that fails: call it again then.
+   *
+   * A network keeps no list of the conversations of a user. To delete all of them, take the ids from
+   * your own database, or delete the rows of the user in Postgres (see the guide of that store).
    */
   deleteConversation(scope: ConversationScope): Promise<void>;
   /**
@@ -194,9 +197,10 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
   history(scope: ConversationScope & { readonly runId: string }): EventHistory;
   history(scope: ConversationScope): ConversationHistory;
   /**
-   * The events of a conversation as they come, across all its runs, whoever starts them: every
-   * durable one after `after` once, in the order of the store, and transient ones while you read. It
-   * goes on until you stop reading or the app stops. Payloads are values, as agents get them.
+   * The events of a conversation from now on, across all its runs, whoever starts them: every durable
+   * one once, in the order of the store, and transient ones while you read. With `after`, it begins
+   * after that event instead; `{ after: { contextId } }` is the beginning of the conversation. It goes
+   * on until you stop reading or the app stops. Payloads are values, as agents get them.
    *
    * ```ts
    * for await (const { payload } of app.events({ contextId, principal }, { events: [Answer] })) {

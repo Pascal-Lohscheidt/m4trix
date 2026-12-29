@@ -74,7 +74,7 @@ export const createCoder = ({ model, root, instructions, ...limits }: CoderOptio
         if (write) layers.Workspace.resolve(write.path);
         if (edit) edited(layers.Workspace, edit);
       } catch (error) {
-        return { refuse: (error as Error).message };
+        return { block: (error as Error).message };
       }
     },
   });

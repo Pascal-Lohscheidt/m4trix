@@ -158,9 +158,9 @@ export function toolOverTools(options: {
     ...told,
     execute: (ctx) => execute((ctx.layers as Inner).call, ctx),
     // Nobody knows which of the others it had called.
-    ...(tools.some((tool) => tool.rerun === false)
-      ? { rerun: false }
-      : passesOn && { rerun: true }),
+    ...(tools.some((tool) => tool.rerunAfterCrash === false)
+      ? { rerunAfterCrash: false }
+      : passesOn && { rerunAfterCrash: true }),
     ...(passesOn && {
       needsApproval: async (input, { layers, toolCallId, signal }) => {
         const inner = (layers as Inner).passedOn(input);

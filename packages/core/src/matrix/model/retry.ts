@@ -37,7 +37,7 @@ export type ModelRetry = {
   /** The attempt that failed, from 1. */
   readonly attempt: number;
   /** Milliseconds until the next one. */
-  readonly delay: number;
+  readonly delayMs: number;
 };
 
 /**
@@ -85,7 +85,7 @@ export function withRetry(model: ChatModel, options: ModelRetryOptions = {}): Ch
           allowed += 1;
           return {
             model: askedWithout(model, { ...request, messages }),
-            announce: () => onRetry?.({ error, attempt, delay: 0 }),
+            announce: () => onRetry?.({ error, attempt, delayMs: 0 }),
           };
         }
         if (attempt >= allowed) return undefined;
@@ -93,7 +93,7 @@ export function withRetry(model: ChatModel, options: ModelRetryOptions = {}): Ch
         if (asked !== undefined && asked > maxDelay) return undefined;
         const backoff = Math.min(maxDelay, delay * 2 ** (attempt - 1));
         const wait = asked ?? backoff * (0.5 + Math.random() / 2);
-        return { wait, announce: () => onRetry?.({ error, attempt, delay: wait }) };
+        return { wait, announce: () => onRetry?.({ error, attempt, delayMs: wait }) };
       });
     },
   };

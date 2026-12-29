@@ -119,7 +119,7 @@ describe('a task in the background, on the page', () => {
 
   test('has begun, although the turn was stopped before its call could say so', () => {
     const stopped = inRun('r1', user('Look'), step('a'), cancelled);
-    expect(callIn(shown(stopped))).toMatchObject({ state: 'interrupted' });
+    expect(callIn(shown(stopped))).toMatchObject({ state: 'outcome-unknown' });
 
     const messages = shown(stopped, inRun('report', over('a')));
     expect(callIn(messages)).toMatchObject({ state: 'done', background: 'done', output: 'Found.' });

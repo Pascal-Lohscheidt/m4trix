@@ -69,7 +69,7 @@ type StopOptions = {
   /** Options of the endpoint: those of its streams. */
   endpoint?: { requestToRunId?: () => string; requestToContextId?: () => string };
   /** `cancelHandler({ requestToRunId })`. */
-  requestToRunId?: () => string | undefined;
+  requestToRunId?: () => string | null | undefined;
 };
 
 type Answer = { status: number; type: string | null | undefined; body: string };
@@ -222,8 +222,10 @@ describe.each([
     expect(auth).toHaveBeenCalledTimes(2);
     expect(other.seen).toEqual(['working']);
 
-    const unmapped = await stop(api, request, { requestToRunId: () => undefined });
-    expect(unmapped.status).toBe(400);
+    for (const none of [undefined, null]) {
+      const unmapped = await stop(api, request, { requestToRunId: () => none });
+      expect(unmapped.status).toBe(400);
+    }
   });
 
   test("the endpoint's requestToRunId is for its streams: a stop request does not ask it", async () => {
@@ -363,14 +365,14 @@ describe('cancelHandler() errors', () => {
       handler(): FetchHandler;
       conversationHandler(): FetchHandler;
       cancelHandler(options?: {
-        requestToRunId?: (request: Request) => string | undefined;
+        requestToRunId?: (request: Request) => string | null | undefined;
       }): FetchHandler;
     }>();
     expectTypeOf(ExpressEndpoint.from).returns.toEqualTypeOf<{
       handler(): ExpressHandler;
       conversationHandler(): ExpressHandler;
       cancelHandler(options?: {
-        requestToRunId?: (req: ExpressRequest) => string | undefined;
+        requestToRunId?: (req: ExpressRequest) => string | null | undefined;
       }): ExpressHandler;
     }>();
   });

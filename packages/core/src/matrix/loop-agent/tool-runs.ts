@@ -28,8 +28,8 @@ export type Plan =
 
 type ToolDecision = {
   readonly input?: unknown;
-  readonly refuse?: string;
-  readonly approval?: string;
+  readonly block?: string;
+  readonly needsApproval?: string;
 };
 
 /** The call that a call comes down to: tools that only pass one on do not count. */
@@ -47,14 +47,14 @@ export async function planRun(
   const { toolCallId, tool } = asked;
   const { name: toolName } = tool.schema;
   const decision: ToolDecision = (await config.beforeTool?.(hookCall(asked), ctx)) ?? {};
-  if (decision.refuse !== undefined) {
-    return { kind: 'reply', toolName, result: refused(decision.refuse) };
+  if (decision.block !== undefined) {
+    return { kind: 'reply', toolName, result: refused(decision.block) };
   }
   const input = 'input' in decision ? decision.input : asked.input;
   const plan: Plan = { kind: 'run', run: { toolCallId, tool, input } };
   // The tool tells the model what is wrong with an input. Nobody has to approve that.
   if (!isValid(tool.schema, input)) return plan;
-  const reason = decision.approval;
+  const reason = decision.needsApproval;
   if (reason === undefined && !(await tool.needsApproval(input, { toolCallId }))) return plan;
   if (config.isSubAgent) return { kind: 'reply', toolName, result: nobodyToAsk(toolName) };
   const shown = shownInput(tool.schema, input);

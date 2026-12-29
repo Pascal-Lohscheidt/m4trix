@@ -73,10 +73,10 @@ describe('a run that crashes one process after the other', () => {
     [undefined, 3],
     [2, 2],
     [1, 1],
-  ])('(maxAttempts: %s) is given to nobody any more after %s', async (maxAttempts, crashes) => {
+  ])('(maxCrashes: %s) is given to nobody any more after %s', async (maxCrashes, crashes) => {
     const servers = deployment();
     const work = vi.fn(forever);
-    const start = { recovery: { ...(maxAttempts && { maxAttempts }) } };
+    const start = { recovery: { ...(maxCrashes && { maxCrashes }) } };
     // It crashes them before anything of it is stored.
     const crashing = Agent.of('writer').listensTo([Go]).logic(work);
     for (let n = 1; n <= crashes; n++) {
@@ -488,7 +488,7 @@ describe('looking for such runs', () => {
           if (answer === 'an error') reject(new Error('the connection broke'));
         });
       }
-      if (!isLate && (await servers.record('r'))?.abandoned) {
+      if (!isLate && (await servers.record('r'))?.claimable) {
         isLate = true;
         await claimLate();
       }
@@ -589,8 +589,8 @@ describe('looking for such runs', () => {
 
 describe('`recovery` of `network.start`', () => {
   it.each<[object, string]>([
-    [{ maxAttempts: 0 }, 'recovery.maxAttempts must be a positive integer, got 0'],
-    [{ maxAttempts: 1.5 }, 'recovery.maxAttempts must be a positive integer, got 1.5'],
+    [{ maxCrashes: 0 }, 'recovery.maxCrashes must be a positive integer, got 0'],
+    [{ maxCrashes: 1.5 }, 'recovery.maxCrashes must be a positive integer, got 1.5'],
     [{ principal: 'ada' }, 'recovery.principal must be a function'],
     [{ poll: '0 seconds' }, 'recovery.poll'],
     [{ poll: 'soon' }, 'recovery.poll'],

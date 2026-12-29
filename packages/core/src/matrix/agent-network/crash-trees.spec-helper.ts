@@ -339,7 +339,7 @@ export function createForest(random: Random, { isSlow = false } = {}) {
           // For runs that are at rest although somebody waits for their answer.
           idleTimeout,
           ...start,
-          recovery: { poll: 200, maxAttempts: 1_000, principal: async () => PRINCIPAL },
+          recovery: { poll: 200, maxCrashes: 1_000, principal: async () => PRINCIPAL },
         },
       }),
     /** What the store has of it. */

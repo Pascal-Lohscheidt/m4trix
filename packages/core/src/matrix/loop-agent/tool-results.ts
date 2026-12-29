@@ -60,12 +60,12 @@ export const lostOutcome = (): LoopToolResult =>
   failure('It is over, but what came of it got lost, because of an error in the app.');
 
 /** For a call that was at work when its server died, of a tool that must not run again. */
-export const nobodyKnows = (): LoopToolResult & { readonly interrupted: true } => ({
+export const nobodyKnows = (): LoopToolResult & { readonly outcomeUnknown: true } => ({
   ...failure(
     'The server stopped while this call was at work, so nobody knows whether it took effect. Find ' +
       'that out before you call the tool again. If you cannot, say so.',
   ),
-  interrupted: true,
+  outcomeUnknown: true,
 });
 
 export const cutOff = (): LoopToolResult =>

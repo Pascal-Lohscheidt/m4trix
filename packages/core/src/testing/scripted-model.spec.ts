@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, test } from 'vitest';
 import type { ChatModel, ModelPart, ModelRequest } from '../matrix/model/chat-model.js';
-import { complete } from '../matrix/model/complete.js';
+import { completeModel } from '../matrix/model/complete.js';
 import { withFallback, withRetry } from '../matrix/model/retry.js';
 import { scriptedModel } from './scripted-model.js';
 
@@ -17,7 +17,7 @@ describe('scriptedModel', () => {
     const model = scriptedModel(['Hello', 'Bye']);
     expectTypeOf(model).toMatchTypeOf<ChatModel>();
 
-    expect(await complete(model, request)).toEqual({
+    expect(await completeModel(model, request)).toEqual({
       message: {
         role: 'assistant',
         content: [{ type: 'text', text: 'Hello' }],
@@ -28,7 +28,7 @@ describe('scriptedModel', () => {
       finishReason: 'stop',
       usage: { model: 'scripted' },
     });
-    expect((await complete(model, request)).text).toBe('Bye');
+    expect((await completeModel(model, request)).text).toBe('Bye');
   });
 
   test('streams reasoning, text in pieces, and tool calls', async () => {
@@ -62,7 +62,7 @@ describe('scriptedModel', () => {
       { toolCalls: [{ ...call, toolCallId: 'mine' }, call] },
     ]);
     const ids = async () =>
-      (await complete(model, request)).toolCalls.map(({ toolCallId }) => toolCallId);
+      (await completeModel(model, request)).toolCalls.map(({ toolCallId }) => toolCallId);
     expect([...(await ids()), ...(await ids())]).toEqual(['call-1', 'mine', 'call-2']);
   });
 
@@ -70,7 +70,7 @@ describe('scriptedModel', () => {
     const model = scriptedModel([
       { toolCalls: [{ toolName: 'search', invalidInput: '{"q": "m4' }], finishReason: 'length' },
     ]);
-    const { toolCalls, finishReason } = await complete(model, request);
+    const { toolCalls, finishReason } = await completeModel(model, request);
     expect(toolCalls).toStrictEqual([
       { type: 'tool-call', toolCallId: 'call-1', toolName: 'search', invalidInput: '{"q": "m4' },
     ]);
@@ -80,9 +80,9 @@ describe('scriptedModel', () => {
   test('keeps the requests as they were when they came', async () => {
     const model = scriptedModel(['a', 'b']);
     const messages: ModelRequest['messages'][number][] = [{ role: 'user', content: 'Hi' }];
-    await complete(model, { system: 'Be brief.', messages });
+    await completeModel(model, { system: 'Be brief.', messages });
     messages.push({ role: 'user', content: 'More' });
-    await complete(model, { messages });
+    await completeModel(model, { messages });
 
     expect(model.requests).toEqual([
       { system: 'Be brief.', messages: [{ role: 'user', content: 'Hi' }] },
@@ -99,7 +99,7 @@ describe('scriptedModel', () => {
     const model = scriptedModel(['a']);
     model.stream(request);
     expect(model.requests).toEqual([]);
-    expect((await complete(model, request)).text).toBe('a');
+    expect((await completeModel(model, request)).text).toBe('a');
   });
 
   test('fails with an error of the script, after what it said until then', async () => {
@@ -107,7 +107,7 @@ describe('scriptedModel', () => {
     const model = scriptedModel([{ error: busy }, { text: 'Hel', error: busy }, 'Hello']);
 
     const seen: string[] = [];
-    const { text } = await complete(withRetry(model, { delay: 0 }), request, {
+    const { text } = await completeModel(withRetry(model, { delay: 0 }), request, {
       onText: (delta) => seen.push(delta),
       onRestart: () => seen.push('(again)'),
     });
@@ -118,7 +118,7 @@ describe('scriptedModel', () => {
   test('has another name when it is copied with one', async () => {
     const main = scriptedModel([{ error: new Error('down') }]);
     const backup = { ...scriptedModel(['Hello']), id: 'backup' };
-    const { message, usage } = await complete(withFallback(main, backup), request);
+    const { message, usage } = await completeModel(withFallback(main, backup), request);
     expect([message.model, usage.model]).toEqual(['backup', 'backup']);
   });
 
@@ -130,7 +130,7 @@ describe('scriptedModel', () => {
       return `You said: ${lastOf(asked)}`;
     });
     const say = (content: string) =>
-      complete(model, { messages: [{ role: 'user', content }] }, { onText: () => {} });
+      completeModel(model, { messages: [{ role: 'user', content }] }, { onText: () => {} });
 
     expect((await say('Hi')).text).toBe('You said: Hi');
     const [first, second] = [await say('Look'), await say('Look')];
@@ -145,17 +145,17 @@ describe('scriptedModel', () => {
     const model = scriptedModel(() => {
       throw new Error('no idea');
     });
-    await expect(complete(model, request)).rejects.toThrow('no idea');
+    await expect(completeModel(model, request)).rejects.toThrow('no idea');
     expect(model.requests).toHaveLength(1);
   });
 
   test('says what was asked when the script is over', async () => {
     const model = scriptedModel(['a']);
-    await complete(model, request);
-    await expect(complete(model, request)).rejects.toThrow(
+    await completeModel(model, request);
+    await expect(completeModel(model, request)).rejects.toThrow(
       'scriptedModel has 1 turn, but was called 2 times. Last message: {"role":"user","content":"Hi"}',
     );
-    await expect(complete(scriptedModel([]), { messages: [] })).rejects.toThrow(
+    await expect(completeModel(scriptedModel([]), { messages: [] })).rejects.toThrow(
       'scriptedModel has 0 turns, but was called 1 time. There were no messages.',
     );
   });
@@ -180,7 +180,7 @@ describe('scriptedModel', () => {
     const controller = new AbortController();
     const reason = new Error('stopped by the user');
     await expect(
-      complete(model, request, {
+      completeModel(model, request, {
         signal: controller.signal,
         onText: () => controller.abort(reason),
       }),

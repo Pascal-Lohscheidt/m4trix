@@ -264,6 +264,20 @@ describe('Tool.fromJsonSchema', () => {
     expect(await forAnn.execute({ amount: 500 })).toBe('done');
   });
 
+  test.each([
+    true,
+    false,
+  ])('may say so for every call: needsApproval: %s', async (needsApproval) => {
+    const ping = Tool.fromJsonSchema({
+      name: 'ping',
+      description: 'Pings',
+      parameters: object({}),
+      needsApproval,
+      execute: () => 'pong',
+    });
+    expect(await ping.bind({ layers: {} }).needsApproval({})).toBe(needsApproval);
+  });
+
   test('stops with the call', async () => {
     const stop = new AbortController();
     const reason = new Error('stopped');

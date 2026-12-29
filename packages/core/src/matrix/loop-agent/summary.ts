@@ -100,7 +100,7 @@ function transcriptOf({ data }: Segments[number], budget: number): string {
       ? { [result.isError ? 'error' : 'output']: shorten(result.output, TOOL_CHARACTERS) }
       : isRefused
         ? { refusedByUser: true }
-        : { interrupted: true };
+        : { outcomeUnknown: true };
     const asked = shorten(invalidInput ?? input, TOOL_CHARACTERS);
     lines.push(lineOf({ tool: toolName, input: asked, ...outcome }));
   }

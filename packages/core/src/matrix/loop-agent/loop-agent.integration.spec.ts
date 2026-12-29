@@ -384,7 +384,7 @@ describe('when something fails', () => {
       { attempt: 2, error },
     ]);
     expect(run.of(ModelRetried)).toEqual(
-      told.map(({ attempt, delay }) => ({ attempt, delay: Math.round(delay) })),
+      told.map(({ attempt, delayMs }) => ({ attempt, delayMs: Math.round(delayMs) })),
     );
     expect(JSON.stringify(run.events)).not.toContain('org-123');
   });
@@ -472,7 +472,7 @@ describe('when something fails', () => {
       'call-1': { sum: 2 },
       'call-2': expect.stringMatching(/interrupted.*may have taken effect/),
     });
-    expect(chat.calls()['call-2']).toMatchObject({ state: 'interrupted' });
+    expect(chat.calls()['call-2']).toMatchObject({ state: 'outcome-unknown' });
     expect(chat.messages().map((message) => 'status' in message && message.status)).toEqual([
       false,
       'cancelled',

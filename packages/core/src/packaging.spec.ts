@@ -111,7 +111,7 @@ describe('runtime support (Node 20+, Edge)', () => {
     // and 50 bytes for a call that nobody knows the result of.
     // Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(28_800);
+    expect(code.length).toBeLessThan(28_900);
     expect(gzipSync(code).length).toBeLessThan(11_450);
   });
 
@@ -131,7 +131,7 @@ describe('runtime support (Node 20+, Edge)', () => {
     expect(outputFiles[0]?.text).not.toContain('Last-Event-ID');
     // 0.1 kB are for a message that waits on several servers: on each its event has another id. 50
     // bytes are for a call that nobody knows the result of.
-    expect(outputFiles[0]?.contents.length).toBeLessThan(10_800);
+    expect(outputFiles[0]?.contents.length).toBeLessThan(10_850);
   });
 });
 

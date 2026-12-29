@@ -148,7 +148,7 @@ describe('a report between a question to the user and the decision', () => {
     expect(lines(shown(asks('r1', 'a'), report, decides('yes', 'a'), ends('yes', status)))).toEqual(
       [
         'e1 (r1) user: Refund it',
-        `e1:reply (yes) ${status}: a interrupted`,
+        `e1:reply (yes) ${status}: a outcome-unknown`,
         'e1:reply:reply (report) done: The build is done.',
       ],
     );
@@ -167,7 +167,7 @@ describe('a report between a question to the user and the decision', () => {
 
     for (const more of [[], late]) {
       expect(lines(shown(asks('r1', 'a'), report, instead, ...more)).slice(1)).toEqual([
-        'e1:reply (r1) interrupted: a refused',
+        'e1:reply (r1) unfinished: a refused',
         'e1:reply:reply (report) done: The build is done.',
         'e5 (r2) user: Never mind',
       ]);

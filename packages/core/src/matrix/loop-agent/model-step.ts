@@ -56,8 +56,8 @@ export async function askedIn(
   const { model, summaryModel, system, answerTool } = config;
   const retry = config.retry === false ? { attempts: 1 } : config.retry;
   const onRetry = (failed: ModelRetry): void => {
-    const { attempt, delay } = failed;
-    run.emit(ModelRetried.make({ attempt, delay: Math.round(delay) }));
+    const { attempt, delayMs } = failed;
+    run.emit(ModelRetried.make({ attempt, delayMs: Math.round(delayMs) }));
     retry.onRetry?.(failed);
   };
   const answering = typeof model === 'function' ? await model(ctx) : model;

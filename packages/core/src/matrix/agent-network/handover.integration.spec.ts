@@ -91,7 +91,7 @@ describe('a run that goes on when its app stops', () => {
     const stopped = old.app.stop();
     await wait(SECOND);
     // Nobody else has it, as this process is not through with it.
-    expect(await servers.record('r')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await servers.record('r')).toMatchObject({ epoch: 1, claimable: false });
     slow.open();
     await soon(stopped);
     expect(await servers.log()).toEqual(['go', 'draft', 'word', 'word', 'word']);

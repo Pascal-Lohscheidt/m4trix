@@ -77,7 +77,7 @@ export const traced = AgentNetwork.setup(setup, {
 declare const model: ChatModel;
 
 // #region span
-import { type ChatModel, complete } from '@m4trix/core';
+import { type ChatModel, completeModel } from '@m4trix/core';
 
 export const assistant = Agent.of('assistant')
   .listensTo([Question])
@@ -88,7 +88,7 @@ export const assistant = Agent.of('assistant')
     };
     const span = tracing.startRun('llm', model.id, request);
     try {
-      const { text, message, usage } = await complete(model, request, { signal });
+      const { text, message, usage } = await completeModel(model, request, { signal });
       reportUsage(usage); // before the span ends, so that the span has it
       emit(Answer.make({ text }));
       await span.end({ message });

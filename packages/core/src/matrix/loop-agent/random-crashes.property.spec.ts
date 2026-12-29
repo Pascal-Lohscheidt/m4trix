@@ -102,14 +102,14 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
       .output(S.String);
   const read = toolOf('read').define(({ input }) => works('read')(input));
   const pay = toolOf('pay')
-    .rerun(false)
+    .rerunAfterCrash(false)
     .define(({ input }) => works('pay')(input));
   const ask = toolOf('ask')
     .needsApproval()
     .define(({ input }) => works('ask')(input));
   const wire = toolOf('wire')
     .needsApproval()
-    .rerun(true)
+    .rerunAfterCrash(true)
     .define(({ input }) => works('wire')(input));
   /** Its steps take longer together than a tool has when its server is stopped. */
   const order = toolOf('order').define(async ({ input, toolCallId, once }) => {
@@ -196,7 +196,7 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
         toolSearch({
           tools: [
             toolOf('hidden')
-              .rerun(false)
+              .rerunAfterCrash(false)
               .define(({ input }) => works('hidden')(input)),
           ],
         }),
@@ -355,7 +355,7 @@ async function check(played: Played, seed: number) {
   ).not.toContain('running');
   const unknown = segments
     .flatMap(({ data }) => (data.kind === 'step' ? data.results : []))
-    .filter(({ interrupted }) => interrupted);
+    .filter(({ outcomeUnknown }) => outcomeUnknown);
   for (const { toolName } of unknown) {
     expect(['pay', 'ask', 'hidden', 'call_tool'], at).toContain(toolName);
   }

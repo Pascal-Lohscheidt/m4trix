@@ -52,7 +52,7 @@ const counting = (connect: string, begins: boolean) => `
   }, { store, name: 'counting', lease: 400, logger: { warn: () => {} } });
 
   const principal = async (id) => ({ id, claims: { plan: 'gold' } });
-  const app = await network.start({ recovery: { poll: 50, maxAttempts: 100, principal } });
+  const app = await network.start({ recovery: { poll: 50, maxCrashes: 100, principal } });
   console.log('up');
   if (${begins}) {
     await app.start(Step.make({ n: 0 }), {

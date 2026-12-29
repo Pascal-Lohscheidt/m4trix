@@ -93,13 +93,13 @@ export const MessageDiscarded = AgentNetworkEvent.of(
 );
 
 /**
- * A model call failed and will be made again after `delay` milliseconds; `attempt` is the one that
+ * A model call failed and will be made again after `delayMs`; `attempt` is the one that
  * failed, from 1. For a page that says why nothing happens. It has no word of the error, because
  * everyone in the chat gets it: that is in `retry.onRetry`. Transient.
  */
 export const ModelRetried = AgentNetworkEvent.of(
   ChatEventName.modelRetried,
-  S.Struct({ attempt: S.Number, delay: S.Number }),
+  S.Struct({ attempt: S.Number, delayMs: S.Number }),
   { transient: true },
 );
 
@@ -168,9 +168,9 @@ export const ToolFinished = AgentNetworkEvent.of(
     refused: S.optional(S.Boolean),
     /**
      * The server died in the middle of it, and the tool must not run again: nobody knows whether it
-     * took effect. `output` says so to the model. A page shows the call as `interrupted`.
+     * took effect. `output` says so to the model. A page shows the call as `outcome-unknown`.
      */
-    interrupted: S.optional(S.Boolean),
+    outcomeUnknown: S.optional(S.Boolean),
     /**
      * The call has only begun a task, and the turn goes on without its result: a `TaskFinished`
      * brings that. `output` says so to the model.

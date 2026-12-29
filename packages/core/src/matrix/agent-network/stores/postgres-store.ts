@@ -1,3 +1,5 @@
+import type * as Duration from 'effect/Duration';
+import { toMillis } from '../../duration.js';
 import { childContextPrefix } from '../child-context.js';
 import type {
   AgentNetworkStore,
@@ -46,11 +48,6 @@ export type PostgresStoreOptions = {
   readonly schema?: string;
 };
 
-type AgeUnit = 'second' | 'minute' | 'hour' | 'day' | 'week';
-
-/** An age, e.g. `'30 days'`, or milliseconds. */
-export type PostgresStoreAge = number | `${number} ${AgeUnit | `${AgeUnit}s`}`;
-
 /** The store `createPostgresStore` returns: every optional member of a store is there. */
 export interface PostgresStore extends AgentNetworkStore {
   readLatest: NonNullable<AgentNetworkStore['readLatest']>;
@@ -65,25 +62,16 @@ export interface PostgresStore extends AgentNetworkStore {
    */
   setup(): Promise<void>;
   /**
-   * Deletes the conversations without an event for `olderThan`, with everything that belongs to
-   * them, and resolves with how many it deleted. Never one in which a run is open, however old.
-   * Works in small steps, so it can run next to everything else, e.g. once a day.
+   * Deletes the conversations without an event for `olderThan`, such as `'30 days'` or a number of
+   * milliseconds, with everything that belongs to them, and resolves with how many it deleted.
+   * Never one in which a run is open, however old. Works in small steps, so it can run next to
+   * everything else, e.g. once a day.
    */
-  purge(options: { readonly olderThan: PostgresStoreAge }): Promise<number>;
+  purge(options: { readonly olderThan: Duration.Input }): Promise<number>;
 }
 
-const AGE_UNITS: Record<AgeUnit, number> = {
-  second: 1_000,
-  minute: 60_000,
-  hour: 3_600_000,
-  day: 86_400_000,
-  week: 604_800_000,
-};
-
-function ageMillis(age: PostgresStoreAge): number {
-  const match = /^(\d+(?:\.\d+)?) (second|minute|hour|day|week)s?$/.exec(String(age));
-  const millis =
-    typeof age === 'number' ? age : Number(match?.[1]) * AGE_UNITS[match?.[2] as AgeUnit];
+function ageMillis(age: Duration.Input): number {
+  const millis = toMillis(age);
   if (!(millis > 0 && Number.isFinite(millis))) {
     throw new Error(
       `PostgresStore: olderThan must be a positive age like '30 days', got ${String(age)}`,
@@ -206,7 +194,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     'open', r.open,
     'network', r.network,
     'owner', CASE WHEN r.open THEN t.owner ELSE r.owner END,
-    'abandoned', r.open AND coalesce(o.released OR o.expires_at <= now(), true),
+    'claimable', r.open AND coalesce(o.released OR o.expires_at <= now(), true),
     'crashes', CASE WHEN r.open THEN t.crashes - r.crashes_before ELSE r.crashes END,
     'rootRunId', r.root_run_id,
     'parentRunId', r.parent_run_id,
@@ -527,7 +515,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
           open: true,
           network,
           owner,
-          abandoned: released,
+          claimable: released,
           crashes: 0,
           rootRunId,
           ...(parent && { parentRunId: parent.runId }),
@@ -733,9 +721,9 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
 
   /**
    * Locking the lease of the silent owner settles a race with its next heartbeat: either that came
-   * first and the runs are not abandoned, or it waits and then reports the lapse.
+   * first and the runs are not claimable, or it waits and then reports the lapse.
    */
-  const CLAIM = `WITH abandoned AS MATERIALIZED (
+  const CLAIM = `WITH claimable AS MATERIALIZED (
     SELECT t.id, o.released FROM ${t.trees} t JOIN ${t.owners} o ON o.owner = t.owner
     WHERE t.network = $2 AND t.owner <> $1 AND (o.released OR o.expires_at <= now())
       AND EXISTS (SELECT 1 FROM ${t.runs} r WHERE r.tree = t.id AND r.open)
@@ -743,8 +731,8 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     FOR UPDATE OF t SKIP LOCKED FOR SHARE OF o SKIP LOCKED
   )
   UPDATE ${t.trees} t SET owner = $1::text, epoch = t.epoch + 1,
-    crashes = t.crashes + CASE WHEN abandoned.released THEN 0 ELSE 1 END
-  FROM abandoned WHERE t.id = abandoned.id
+    crashes = t.crashes + CASE WHEN claimable.released THEN 0 ELSE 1 END
+  FROM claimable WHERE t.id = claimable.id
   RETURNING json_build_object('tree', t.id)::text AS r`;
 
   const openRecords = (condition: string): string =>

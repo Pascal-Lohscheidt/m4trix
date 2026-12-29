@@ -8,7 +8,7 @@ import type {
   ModelRequest,
   ModelToolCall,
 } from './chat-model.js';
-import { complete, type ModelCompletion } from './complete.js';
+import { completeModel, type ModelCompletion } from './complete.js';
 
 const request: ModelRequest = { messages: [{ role: 'user', content: 'Hi' }] };
 const finish: ModelPart = { type: 'finish', finishReason: 'stop' };
@@ -34,7 +34,7 @@ describe('complete', () => {
       { type: 'finish', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 2 } },
     );
 
-    const completion = await complete(model, request);
+    const completion = await completeModel(model, request);
 
     expect(completion).toStrictEqual({
       message: {
@@ -56,7 +56,7 @@ describe('complete', () => {
   });
 
   test('keeps texts with different ids apart, also when they arrive interleaved', async () => {
-    const { message, text } = await complete(
+    const { message, text } = await completeModel(
       modelOf(
         { type: 'text-delta', id: 'a', text: 'A1' },
         { type: 'text-delta', id: 'b', text: 'B1' },
@@ -76,7 +76,7 @@ describe('complete', () => {
   });
 
   test('without ids, a tool call or reasoning in between starts a new text', async () => {
-    const { message } = await complete(
+    const { message } = await completeModel(
       modelOf(
         { type: 'text-delta', text: 'one' },
         { type: 'tool-call', toolCallId: 'c1', toolName: 'search', input: {} },
@@ -98,7 +98,7 @@ describe('complete', () => {
   });
 
   test('keeps the last provider data of a part, and a part that has nothing else', async () => {
-    const { message } = await complete(
+    const { message } = await completeModel(
       modelOf(
         { type: 'reasoning-delta', id: '1', text: 'Hm', providerData: { acme: { id: 'r1' } } },
         { type: 'reasoning-delta', id: '1', text: '', providerData: { acme: { sig: 'abc' } } },
@@ -126,7 +126,7 @@ describe('complete', () => {
       },
       { type: 'tool-call', toolCallId: 'c2', toolName: 'search', invalidInput: '{"q":' },
     ];
-    const completion = await complete(
+    const completion = await completeModel(
       modelOf(...calls, { type: 'finish', finishReason: 'tool-calls' }),
       request,
     );
@@ -138,7 +138,7 @@ describe('complete', () => {
   });
 
   test('gives a message that is the same after a round trip through JSON', async () => {
-    const { message } = await complete(
+    const { message } = await completeModel(
       modelOf(
         { type: 'reasoning-delta', text: 'Hm', providerData: { acme: { sig: 'abc', n: null } } },
         { type: 'text-delta', text: 'Hi' },
@@ -154,10 +154,10 @@ describe('complete', () => {
   test('reports the model a part names, else the id of the model', async () => {
     const named: ModelPart = { type: 'finish', finishReason: 'stop', usage: { model: 'other' } };
 
-    const completion = await complete(modelOf(named), request);
+    const completion = await completeModel(modelOf(named), request);
     expect(completion.usage).toEqual({ model: 'other' });
     expect(completion.message.model).toBe('other');
-    expect((await complete(modelOf(finish), request)).usage).toEqual({ model: 'fake' });
+    expect((await completeModel(modelOf(finish), request)).usage).toEqual({ model: 'fake' });
   });
 
   test('hands every text to onText and every part to onPart, as it arrives', async () => {
@@ -175,7 +175,7 @@ describe('complete', () => {
       },
     };
 
-    await complete(model, request, {
+    await completeModel(model, request, {
       onText: (delta) => seen.push(`text ${delta}`),
       onPart: (part) => seen.push(part.type),
     });
@@ -196,7 +196,7 @@ describe('complete', () => {
   test('throws what the model throws', async () => {
     const boom = new Error('boom');
     await expect(
-      complete(modelOf({ type: 'text-delta', text: 'Hel' }, boom), request),
+      completeModel(modelOf({ type: 'text-delta', text: 'Hel' }, boom), request),
     ).rejects.toBe(boom);
   });
 
@@ -213,12 +213,12 @@ describe('complete', () => {
       }),
     };
 
-    await expect(complete(broken, request)).rejects.toThrow('Overloaded');
+    await expect(completeModel(broken, request)).rejects.toThrow('Overloaded');
   });
 
   test('a stream without a finish part was cut off, which is an error worth a retry', async () => {
     await expect(
-      complete(modelOf({ type: 'text-delta', text: 'Hel' }), request),
+      completeModel(modelOf({ type: 'text-delta', text: 'Hel' }), request),
     ).rejects.toMatchObject({
       _tag: 'ModelError',
       message: 'Model "fake" ended its answer before it was finished.',
@@ -240,12 +240,12 @@ describe('complete', () => {
       },
     };
 
-    await expect(complete(model, request)).resolves.toMatchObject({ finishReason: 'stop' });
+    await expect(completeModel(model, request)).resolves.toMatchObject({ finishReason: 'stop' });
     expect(closed).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('complete, aborted', () => {
+describe('completeModel, aborted', () => {
   test('throws the reason of the abort, also when the model ignores the signal', async () => {
     const controller = new AbortController();
     const model: ChatModel = {
@@ -257,7 +257,7 @@ describe('complete, aborted', () => {
     };
     const reason = new Error('stopped by the user');
 
-    const pending = complete(model, request, {
+    const pending = completeModel(model, request, {
       signal: controller.signal,
       onText: () => setTimeout(() => controller.abort(reason), 1),
     });
@@ -270,7 +270,7 @@ describe('complete, aborted', () => {
     const reason = new Error('too late');
 
     await expect(
-      complete({ id: 'fake', stream }, request, { signal: AbortSignal.abort(reason) }),
+      completeModel({ id: 'fake', stream }, request, { signal: AbortSignal.abort(reason) }),
     ).rejects.toBe(reason);
     expect(stream).not.toHaveBeenCalled();
   });
@@ -288,7 +288,7 @@ describe('complete, aborted', () => {
     };
     const reason = new Error('stopped by the user');
 
-    const pending = complete(model, request, {
+    const pending = completeModel(model, request, {
       signal: controller.signal,
       onText: () => controller.abort(reason),
     });
@@ -312,7 +312,7 @@ describe('complete, aborted', () => {
     const boom = new Error('no client');
 
     await expect(
-      complete(model, request, {
+      completeModel(model, request, {
         signal: new AbortController().signal,
         onText: () => {
           throw boom;
@@ -323,7 +323,7 @@ describe('complete, aborted', () => {
   });
 });
 
-describe('complete, when a wrapper starts over', () => {
+describe('completeModel, when a wrapper starts over', () => {
   /** Streams `before`, breaks, asks to start over the way `withRetry` does, streams `after`. */
   const restarting = (error: Error, before: ModelPart[], after: ModelPart[]): ChatModel => ({
     id: 'fake',
@@ -339,7 +339,7 @@ describe('complete, when a wrapper starts over', () => {
   const overloaded = new Error('overloaded');
 
   test('drops what it had collected', async () => {
-    const { text, message } = await complete(
+    const { text, message } = await completeModel(
       restarting(overloaded, [{ type: 'reasoning-delta', text: 'Hm' }, hel], [hello, finish]),
       request,
     );
@@ -350,7 +350,7 @@ describe('complete, when a wrapper starts over', () => {
 
   test('tells onRestart, so that a client can drop the text it got', async () => {
     const seen: unknown[] = [];
-    await complete(restarting(overloaded, [hel], [hello, finish]), request, {
+    await completeModel(restarting(overloaded, [hel], [hello, finish]), request, {
       onText: (delta) => seen.push(delta),
       onRestart: (error) => seen.push(error),
     });
@@ -361,7 +361,7 @@ describe('complete, when a wrapper starts over', () => {
   test('fails when text went to onText and nobody can take it back', async () => {
     const seen: string[] = [];
     await expect(
-      complete(restarting(overloaded, [hel], [hello, finish]), request, {
+      completeModel(restarting(overloaded, [hel], [hello, finish]), request, {
         onText: (delta) => seen.push(delta),
       }),
     ).rejects.toBe(overloaded);
@@ -375,7 +375,9 @@ describe('complete, when a wrapper starts over', () => {
 
     for (const options of [{ onText }, { onText, onRestart }]) {
       const model = restarting(overloaded, [thinking], [hello, finish]);
-      await expect(complete(model, request, options)).resolves.toMatchObject({ text: 'Hello' });
+      await expect(completeModel(model, request, options)).resolves.toMatchObject({
+        text: 'Hello',
+      });
     }
     expect(onRestart).not.toHaveBeenCalled();
   });
@@ -384,6 +386,6 @@ describe('complete, when a wrapper starts over', () => {
     const thinking: ModelPart = { type: 'reasoning-delta', text: 'Hm' };
     const model = restarting(overloaded, [thinking], [hello, finish]);
 
-    await expect(complete(model, request, { onPart: () => {} })).rejects.toBe(overloaded);
+    await expect(completeModel(model, request, { onPart: () => {} })).rejects.toBe(overloaded);
   });
 });

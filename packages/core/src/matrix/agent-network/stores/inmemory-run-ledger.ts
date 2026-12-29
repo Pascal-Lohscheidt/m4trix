@@ -134,7 +134,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       ...refOf(run),
       open: closed === undefined,
       network: run.network,
-      abandoned: closed === undefined && hasEnded(leases.get(tree.owner)),
+      claimable: closed === undefined && hasEnded(leases.get(tree.owner)),
       crashes: closed?.crashes ?? tree.crashes - run.before.crashes,
       rootRunId: run.rootRunId,
       ...(parentRunId !== undefined && { parentRunId }),
@@ -339,18 +339,18 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
 
     claim: async ({ owner, leaseMs, network, limit }) => {
       if (renew(owner, leaseMs).released) return [];
-      const abandoned = [...trees]
+      const left = [...trees]
         .filter((tree) => {
           const isOther = tree.network === network && tree.owner !== owner;
           return isOther && hasEnded(leases.get(tree.owner));
         })
         .slice(0, limit);
-      for (const tree of abandoned) {
+      for (const tree of left) {
         if (!leases.get(tree.owner)?.released) tree.crashes++;
         tree.owner = owner;
         tree.epoch++;
       }
-      return recordsOf(abandoned);
+      return recordsOf(left);
     },
 
     owned: async (owner) => recordsOf([...trees].filter((tree) => tree.owner === owner)),

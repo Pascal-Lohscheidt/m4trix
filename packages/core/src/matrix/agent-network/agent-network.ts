@@ -79,7 +79,7 @@ export interface AnyAgent {
   getParallel?(): number;
   /** What becomes of it when its process crashes while it is at work. Absent = `rerun`. */
   getAfterCrash?(): AfterCrash;
-  /** Names of transient events this agent listens to or emits. */
+  /** @internal Names of transient events this agent listens to or emits. */
   getTransientEvents?(): readonly string[];
   /**
    * Events this agent (and its tools) may emit. Used by the network's wiring check
@@ -87,13 +87,13 @@ export interface AnyAgent {
    */
   getEmits?(): ReadonlyArray<EventDef>;
   /**
-   * Emitted events that only answer an `ask` or a `run` (`.emits([...], { reply: true })`): the
-   * wiring check does not report them as unconsumed.
+   * @internal Emitted events that only answer an `ask` or a `run` (`.emits([...], { reply: true })`):
+   * the wiring check does not report them as unconsumed.
    */
   getReplyEvents?(): readonly string[];
   /** The folds the agent reads (`.folds([...])`); the wiring check looks at their events. */
   getFolds?(): ReadonlyArray<AnyContextFold>;
-  /** The agents its tools bring (`ToolDefinition.agents`). The network adds them with it. */
+  /** @internal The agents its tools bring (`ToolDefinition.agents`). The network adds them too. */
   getAgents?(): ReadonlyArray<AnyAgent>;
 }
 

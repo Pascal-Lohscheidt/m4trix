@@ -47,7 +47,7 @@ A network can be started more than once. The apps then share the [store](stores.
 | Option | Default | |
 |--------|---------|---|
 | `principal` | `(id) => ({ id })` | Makes the [principal](../guides/auth-multitenant.md) of a run from its id, which is all that is stored of it. May be async, and take 10 seconds. `undefined` fails the run. When it throws or takes too long, it is asked again for 5 minutes, then the run fails |
-| `maxAttempts` | `3` | After how many crashes in a row a run fails that got no further in any of them, with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
+| `maxCrashes` | `3` | After how many crashes in a row a run fails that got no further in any of them, with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
 | `poll` | `'2 seconds'` | How often the app looks for such runs. It looks more often with a [`lease`](agent-network.md#setup-options) below 10 seconds: five times in a `lease` |
 
 `recovery: false` turns it off: this app takes over no runs. One that is in the way of a new run, or that somebody follows here, ends as `abandoned`, also when another server would carry it on. So set it the same way on all of them. Without a store that several servers share, there is nothing to carry on, and nothing is looked for.

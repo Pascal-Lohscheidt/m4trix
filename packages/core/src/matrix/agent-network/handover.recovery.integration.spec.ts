@@ -72,7 +72,7 @@ describe('a run whose principal nobody knows yet, when the process stops that ha
     await takenOver(servers, 2);
     await wait(ms);
     expect(await timeOf(() => old.app.stop(drain ? { drain } : {}))).toBeLessThan(SECOND);
-    expect(await recordOf(servers)).toMatchObject({ open: true, abandoned: true, crashes: 0 });
+    expect(await recordOf(servers)).toMatchObject({ open: true, claimable: true, crashes: 0 });
 
     const next = await servers.start(worker('next'));
     const begunAt = Date.now();
@@ -205,7 +205,7 @@ describe('a run that may be what processes crash of', () => {
       expect(told).toEqual(suspects(2));
       expect(await timeOf(() => server.app.stop({ drain: '1 second' }))).toBeLessThan(2 * SECOND);
       for (const id of ['ada', 'bob']) {
-        expect(await recordOf(servers, id)).toMatchObject({ abandoned: true, crashes: 2 });
+        expect(await recordOf(servers, id)).toMatchObject({ claimable: true, crashes: 2 });
       }
     }
 
@@ -238,7 +238,7 @@ describe('a run that may be what processes crash of', () => {
     expect(await timeOf(() => stopped)).toBeLessThan(SECOND);
     const records = await Promise.all(['ada', 'bob'].map((id) => recordOf(servers, id)));
     expect(records.map((record) => record?.open).sort()).toEqual([false, true]);
-    expect(records.find((record) => record?.open)).toMatchObject({ abandoned: true });
+    expect(records.find((record) => record?.open)).toMatchObject({ claimable: true });
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * `Tool#rerun`: what becomes of a call that was at work when the server was killed. The calls count
+ * `Tool#rerunAfterCrash`: what becomes of a call that was at work when the server was killed. The calls count
  * what a tool did, in all processes together.
  */
 import { Schema as S } from 'effect';
@@ -37,7 +37,7 @@ import { nobodyKnows } from './tool-results.js';
 useFakeProcesses();
 
 /** What the page says of a call that nobody knows the result of. */
-const UNKNOWN = 'interrupted';
+const UNKNOWN = 'outcome-unknown';
 const hi = UserMessage.make({ text: 'Hi' });
 const amount = S.Struct({ amount: S.Number });
 const payTool = Tool.of({ name: 'pay', description: 'Pays' }).input(amount).output(S.String);
@@ -67,7 +67,7 @@ describe('a tool that must not run again', () => {
         .input(amount)
         .output(S.String)
         .define(pays(read as number[]));
-      const pay = payTool.rerun(false).define(pays(paid as number[]));
+      const pay = payTool.rerunAfterCrash(false).define(pays(paid as number[]));
       const chat = await open(() => agents(answers, { tools: [pay, look] }));
       await chat.send(hi);
 
@@ -103,7 +103,7 @@ describe('a tool that must not run again', () => {
           tools: [payTool.needsApproval().define(pays(paid)), wire],
           beforeTool: ({ toolName, input }) => {
             asked.push((input as typeof amount.Type).amount);
-            return toolName === 'wire' ? { approval: 'Who is it?' } : undefined;
+            return toolName === 'wire' ? { needsApproval: 'Who is it?' } : undefined;
           },
         }),
       );
@@ -144,7 +144,7 @@ describe('a tool that must not run again', () => {
       );
       const small = models((_, step) => (step === 0 ? { toolCalls: [call(2)] } : 'Done.'));
       const network = (): NetworkFor => {
-        const pay = payTool.rerun(false).define(pays(paid));
+        const pay = payTool.rerunAfterCrash(false).define(pays(paid));
         const clerk = subAgentTool('clerk', {
           description: 'Does it',
           model: small.make(),
@@ -199,7 +199,7 @@ test('a tool that must not run again does not begin when the turn is stopped rig
       return memory.append(key, event, guard);
     },
   };
-  const tools = [payTool.rerun(false).define(pays(paid as number[])), look];
+  const tools = [payTool.rerunAfterCrash(false).define(pays(paid as number[])), look];
   const app = await agents(answers, { tools })({ store }).start();
   await soon(
     (async () => {
@@ -221,7 +221,7 @@ describe('a tool that may run again', () => {
     await killedAtEachCall(async (open) => {
       const paid: number[] = [];
       const answers = models((_, step) => (step === 0 ? { toolCalls: [call(5)] } : 'It is over.'));
-      const pay = payTool.needsApproval().rerun(true).define(pays(paid));
+      const pay = payTool.needsApproval().rerunAfterCrash(true).define(pays(paid));
       const chat = await open(() =>
         agents(answers, { tools: [pay], beforeTool: () => ({ input: { amount: 4 } }) }),
       );
@@ -266,7 +266,7 @@ describe('a tool that may run again', () => {
     await killedInTheMiddle(
       (n, paid) => ({
         tools: [pay(paid)],
-        beforeTool: () => (n === 0 ? undefined : { refuse: 'the shop is closed.' }),
+        beforeTool: () => (n === 0 ? undefined : { block: 'the shop is closed.' }),
       }),
       async (chat, paid) => {
         expect(paid).toEqual([1]);
@@ -276,7 +276,7 @@ describe('a tool that may run again', () => {
     await killedInTheMiddle(
       (n, paid) => ({
         tools: [pay(paid)],
-        beforeTool: () => (n ? { approval: 'Why?' } : undefined),
+        beforeTool: () => (n ? { needsApproval: 'Why?' } : undefined),
       }),
       async (chat, paid) => {
         expect(paid).toEqual([1]);
@@ -298,11 +298,11 @@ describe('a tool that may run again', () => {
 
 describe('what it costs', () => {
   /** What the store was called with in a turn with one payment, and how far that was at its start. */
-  const costOf = async (rerun: boolean | undefined) => {
+  const costOf = async (rerunAfterCrash: boolean | undefined) => {
     const calls: StoreCall[] = [];
     let begunAfter: string[] = [];
     const answers = models((_, step) => (step === 0 ? { toolCalls: [call(1)] } : 'It is over.'));
-    const tool = rerun === undefined ? payTool : payTool.rerun(rerun);
+    const tool = rerunAfterCrash === undefined ? payTool : payTool.rerunAfterCrash(rerunAfterCrash);
     const pay = tool.define(async () => {
       begunAfter = (await chat.events()).map(({ name }) => name);
       return 'paid';

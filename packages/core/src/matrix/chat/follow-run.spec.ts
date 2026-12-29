@@ -272,7 +272,7 @@ describe('followRun', () => {
       const from = Date.now();
       const { error } = await read({ ...options, fetch });
       expect(error).toBeInstanceOf(ChatError);
-      expect(error).toMatchObject({ name: 'ChatError', kind: 'disconnected' });
+      expect(error).toMatchObject({ _tag: 'ChatError', name: 'ChatError', kind: 'disconnected' });
       expect(Date.now() - from).toBeLessThan(65_000);
       expect(fetch).toHaveBeenCalledTimes(2);
     });

@@ -214,7 +214,7 @@ describe('a run that is over', () => {
     const { ledger, places, run } = createPlaces((ledger) => ({
       open: async (input) => {
         const { status, run } = await ledger.open(input);
-        return { status, run: { ...run, abandoned: status === 'busy' } };
+        return { status, run: { ...run, claimable: status === 'busy' } };
       },
       claim: async (options) => {
         asked.open();

@@ -128,7 +128,7 @@ export const FetchEndpoint = {
      * process it goes on (see `app.cancel`).
      */
     cancelHandler(options?: {
-      requestToRunId?: (request: Request) => string | undefined;
+      requestToRunId?: (request: Request) => string | null | undefined;
     }): FetchHandler;
   } {
     const { requestToContextId, requestToRunId, waitUntil } = options;

@@ -326,7 +326,7 @@ export class Agent<
     return this.#definition.folds;
   }
 
-  /** Emitted events (its own and its tools') that only answer an `ask`. */
+  /** @internal Emitted events (its own and its tools') that only answer an `ask`. */
   getReplyEvents(): readonly string[] {
     const { replyEvents, tools } = this.#definition;
     return [...new Set([...replyEvents, ...tools.flatMap((tool) => tool.replyEvents ?? [])])];
@@ -359,7 +359,7 @@ export class Agent<
     return this.#definition.afterCrash;
   }
 
-  /** Names of the transient events this agent listens to or emits (its tools' emits included). */
+  /** @internal Names of the transient events it listens to or emits (its tools' emits included). */
   getTransientEvents(): readonly string[] {
     const { listensTo, emits, tools } = this.#definition;
     const all = [...listensTo, ...emits, ...tools.flatMap((tool) => tool.emitEvents)];
@@ -376,7 +376,7 @@ export class Agent<
     return this.#definition.tools;
   }
 
-  /** The agents its tools bring (`ToolDefinition.agents`), for the network to register. */
+  /** @internal The agents its tools bring (`ToolDefinition.agents`), for the network to register. */
   getAgents(): ReadonlyArray<AnyAgent> {
     return [...new Set(this.#definition.tools.flatMap((tool) => tool.agents ?? []))];
   }

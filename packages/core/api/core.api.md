@@ -31,7 +31,6 @@ export type AfterCrash = 'rerun' | 'continue' | 'fail';
 // @public
 export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never, TDeps extends DependencyLayerDef<string, unknown, S.Constraint> = never, TTools extends AnyToolDefinition = never, TFolds extends AnyContextFold = never> {
     getAfterCrash(): AfterCrash;
-    getAgents(): ReadonlyArray<AnyAgent>;
     getConcurrency(): number;
     getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getEmits(): ReadonlyArray<EventDef$1>;
@@ -39,9 +38,7 @@ export class Agent<TParams = unknown, TTriggerEvent = never, TEmitEvent = never,
     getId(): string;
     getListensTo(): ReadonlyArray<EventDef$1>;
     getParallel(): number;
-    getReplyEvents(): readonly string[];
     getTools(): ReadonlyArray<TTools>;
-    getTransientEvents(): readonly string[];
     invoke(options?: AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps>): Promise<void>;
     static of(name: string): AgentBuilder<unknown, never>;
 }
@@ -327,7 +324,6 @@ export type AnthropicTool = {
 // @public
 export interface AnyAgent {
     getAfterCrash?(): AfterCrash;
-    getAgents?(): ReadonlyArray<AnyAgent>;
     getConcurrency?(): number;
     getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
     getEmits?(): ReadonlyArray<EventDef$4>;
@@ -335,8 +331,6 @@ export interface AnyAgent {
     getId(): string;
     getListensTo?(): ReadonlyArray<EventDef$4>;
     getParallel?(): number;
-    getReplyEvents?(): readonly string[];
-    getTransientEvents?(): readonly string[];
     // (undocumented)
     invoke(options?: any): Promise<void>;
 }
@@ -521,7 +515,7 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
     readonly schema: ToolSchema<TInput, TOutput>;
     toJsonSchema(): ToolJsonSchema;
     needsApproval(input: unknown, options?: ToolExecuteOptions): Promise<boolean>;
-    readonly rerun?: boolean;
+    readonly rerunAfterCrash?: boolean;
     execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
     executeForModel(input: unknown, options?: ToolExecuteOptions): Promise<ToolModelResult<TOutput>>;
 };
@@ -548,7 +542,7 @@ export type ChatAssistantMessage = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatReasoningPart | ChatToolPart>;
-    readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+    readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'unfinished';
     readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
     readonly output?: unknown;
 };
@@ -646,7 +640,7 @@ export type ChatToolPart = {
     readonly toolCallId: string;
     readonly toolName: string;
     readonly input: unknown;
-    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'interrupted';
+    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'outcome-unknown';
     readonly output?: unknown;
     readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;
@@ -814,7 +808,7 @@ export type CodeToolOptions = {
 };
 
 // @public
-export function complete(model: ChatModel, request: ModelRequest, options?: CompleteOptions): Promise<ModelCompletion>;
+export function completeModel(model: ChatModel, request: ModelRequest, options?: CompleteOptions): Promise<ModelCompletion>;
 
 // @public (undocumented)
 export type CompleteOptions = {
@@ -1284,7 +1278,7 @@ export const ExpressEndpoint: {
         handler(): ExpressHandler;
         conversationHandler(): ExpressHandler;
         cancelHandler(options?: {
-            requestToRunId?: (req: ExpressRequest) => string | undefined;
+            requestToRunId?: (req: ExpressRequest) => string | null | undefined;
         }): ExpressHandler;
     };
 };
@@ -1330,7 +1324,7 @@ export const FetchEndpoint: {
         handler(): FetchHandler;
         conversationHandler(): FetchHandler;
         cancelHandler(options?: {
-            requestToRunId?: (request: Request) => string | undefined;
+            requestToRunId?: (request: Request) => string | null | undefined;
         }): FetchHandler;
     };
 };
@@ -1498,8 +1492,8 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
     readonly description: string;
     readonly parameters: Readonly<Record<string, unknown>>;
     readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => TOutput | Promise<TOutput>;
-    readonly needsApproval?: (input: Record<string, unknown>, ctx: ToolApprovalContext<object>) => boolean | Promise<boolean>;
-    readonly rerun?: boolean;
+    readonly needsApproval?: boolean | ((input: Record<string, unknown>, ctx: ToolApprovalContext<object>) => boolean | Promise<boolean>);
+    readonly rerunAfterCrash?: boolean;
 };
 
 // @public
@@ -1605,11 +1599,11 @@ export type LoopToolDecision =
 }
 /** Do not run it, and tell the model why. */
 | {
-    readonly refuse: string;
+    readonly block: string;
 }
 /** Ask the user first, and tell them why. */
 | {
-    readonly approval: string;
+    readonly needsApproval: string;
 };
 
 // @public
@@ -1657,7 +1651,7 @@ export function mcpTools(client: McpClient, options?: McpToolsOptions): McpToolS
 export type McpToolsOptions = {
     readonly prefix?: string;
     readonly include?: ReadonlyArray<string>;
-    readonly rerun?: (name: string) => boolean;
+    readonly rerunAfterCrash?: (name: string) => boolean;
 };
 
 // @public
@@ -1771,14 +1765,14 @@ export type ModelRequest = {
 // @public
 export const ModelRetried: AgentNetworkEventDef<"chat.model-retried", S.Struct<{
     readonly attempt: S.Number;
-    readonly delay: S.Number;
+    readonly delayMs: S.Number;
 }>>;
 
 // @public (undocumented)
 export type ModelRetry = {
     readonly error: unknown;
     readonly attempt: number;
-    readonly delay: number;
+    readonly delayMs: number;
 };
 
 // @public
@@ -2117,7 +2111,7 @@ export interface PostgresStore extends AgentNetworkStore {
     // (undocumented)
     deleteContext: NonNullable<AgentNetworkStore['deleteContext']>;
     purge(options: {
-        readonly olderThan: PostgresStoreAge;
+        readonly olderThan: Duration.Input;
     }): Promise<number>;
     // (undocumented)
     readEnds: NonNullable<AgentNetworkStore['readEnds']>;
@@ -2127,9 +2121,6 @@ export interface PostgresStore extends AgentNetworkStore {
     readonly runs: RunLedger;
     setup(): Promise<void>;
 }
-
-// @public
-export type PostgresStoreAge = number | `${number} ${AgeUnit | `${AgeUnit}s`}`;
 
 // @public (undocumented)
 export type PostgresStoreOptions = {
@@ -2215,7 +2206,7 @@ export const ReasoningDelta: AgentNetworkEventDef<"chat.reasoning-delta", S.Stru
 export type RecoveryOptions = {
     readonly principal?: (id: string) => Principal | undefined | Promise<Principal | undefined>;
     readonly poll?: Duration.Input;
-    readonly maxAttempts?: number;
+    readonly maxCrashes?: number;
 };
 
 // @public
@@ -2522,7 +2513,7 @@ export type RunQueuedPayload = {
 export type RunRecord = RunRef & {
     readonly open: boolean;
     readonly network: string;
-    readonly abandoned: boolean;
+    readonly claimable: boolean;
     readonly crashes: number;
     readonly rootRunId: string;
     readonly parentRunId?: string;
@@ -2863,9 +2854,9 @@ export type StreamFactory = <T>(req: ExposeRequest, consumer: (stream: ExposedSt
 // @public
 export type SubAgentOptions<TLayer extends AnyLayer$1 = never, TTools extends LoopAgentTools = [], TOutput extends S.Constraint = never> = LoopAgentOptions<TLayer, TTools, TOutput> & {
     readonly description: string;
-    readonly needsApproval?: (input: {
+    readonly needsApproval?: boolean | ((input: {
         readonly task: string;
-    }, ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>) => boolean | Promise<boolean>;
+    }, ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>) => boolean | Promise<boolean>);
     readonly background?: boolean;
 } & RunTimeouts & RunLimitOptions;
 
@@ -2913,7 +2904,7 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
         description: string;
     }): Tool<typeof NoInput.Type, unknown, never, never>;
     output<OSchema extends S.Constraint>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
-    rerun(again: boolean): Tool<TInput, TOutput, TDeps, TEmits>;
+    rerunAfterCrash(again: boolean): Tool<TInput, TOutput, TDeps, TEmits>;
     retry(options: ToolRetryOptions): Tool<TInput, TOutput, TDeps, TEmits>;
     timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits>;
 }
@@ -2954,7 +2945,7 @@ export type ToolDefinition<TInput = unknown, TOutput = unknown, TDeps extends De
     readonly emitEvents: ReadonlyArray<TEmits>;
     readonly replyEvents?: ReadonlyArray<string>;
     readonly agents?: ReadonlyArray<AnyAgent>;
-    readonly rerun?: boolean;
+    readonly rerunAfterCrash?: boolean;
     toJsonSchema(): ToolJsonSchema;
     bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput>;
 };
@@ -3017,7 +3008,7 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
     readonly isError: S.optional<S.Boolean>;
     readonly errorName: S.optional<S.String>;
     readonly refused: S.optional<S.Boolean>;
-    readonly interrupted: S.optional<S.Boolean>;
+    readonly outcomeUnknown: S.optional<S.Boolean>;
     readonly background: S.optional<S.Literal<true>>;
 }>>;
 

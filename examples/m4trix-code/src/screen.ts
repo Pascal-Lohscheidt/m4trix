@@ -95,7 +95,7 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
   /** A turn ended without an answer: says what is lost, and what may have happened. */
   const cutOff = (end: RunEndEnvelope, wasWriting: boolean) => {
     if (wasWriting) note('What it was writing is not kept: the model will not know of it.');
-    for (const { toolCallId, toolName } of calls().filter(({ state }) => state === 'interrupted')) {
+    for (const { toolCallId, toolName } of calls().filter(({ state }) => state === 'outcome-unknown')) {
       headline(toolCallId, toolName);
       line('  ⎿  Interrupted. It may have taken effect, and the model is told so.', yellow);
     }
@@ -140,7 +140,7 @@ export function createScreen(output: NodeJS.WritableStream & { isTTY?: boolean }
       else if (ReasoningDelta.is(event)) stream('reasoning', event.payload.text, dim);
       else if (MessageDiscarded.is(event)) note('It starts over: what it wrote so far is void.');
       else if (ModelRetried.is(event)) {
-        const seconds = (event.payload.delay / 1000).toFixed(1);
+        const seconds = (event.payload.delayMs / 1000).toFixed(1);
         note(`The model call failed. Asking again in ${seconds} s.`);
       } else if (ConversationSummarized.is(event)) {
         note('The conversation got long: a summary stands in for its older part.');

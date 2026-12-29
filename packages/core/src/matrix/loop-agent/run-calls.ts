@@ -72,8 +72,8 @@ export async function runCalls(
 type Finished = Pick<Extract<Plan, { kind: 'reply' }>, 'toolName' | 'result'>;
 
 /** Whether a call that has begun runs again when nobody knows how far it came. */
-const mayRunAgain = ({ rerun }: BoundTool, { approved }: PendingCall): boolean =>
-  rerun ?? approved === undefined;
+const mayRunAgain = ({ rerunAfterCrash }: BoundTool, { approved }: PendingCall): boolean =>
+  rerunAfterCrash ?? approved === undefined;
 
 /** What to do about a call that was at work when the process before this one died. */
 async function planAgain(

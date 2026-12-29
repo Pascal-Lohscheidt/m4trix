@@ -224,7 +224,7 @@ describe("with whenBusy: 'interrupt', a decision stops nothing", () => {
     }
     expect((await load()).messages).toMatchObject([
       { role: 'user' },
-      { status: 'interrupted', parts: [{ state: 'refused' }] },
+      { status: 'unfinished', parts: [{ state: 'refused' }] },
       { role: 'user' },
       { status: 'done', parts: [{ text: 'Fine.' }] },
     ]);
@@ -372,7 +372,7 @@ describe('two tabs that show the same question', () => {
     expect(stopped).toHaveBeenCalledTimes(1);
     for (const tab of [first, second]) {
       await tab.untilIs('ready');
-      expect(tab.call()).toMatchObject({ state: 'interrupted', approved: true });
+      expect(tab.call()).toMatchObject({ state: 'outcome-unknown', approved: true });
     }
   });
 });

@@ -9,7 +9,7 @@ import {
   AgentNetwork,
   AgentNetworkEvent,
   codeTool,
-  complete,
+  completeModel,
   FetchEndpoint,
   type ModelMessage,
   type ModelToolResult,
@@ -55,7 +55,7 @@ const ask = async (
       const messages: ModelMessage[] = [{ role: 'user', content: triggerEvent.payload.text }];
       for (;;) {
         const all = await tools.with(sources, { messages });
-        const { message, toolCalls, text } = await complete(
+        const { message, toolCalls, text } = await completeModel(
           model,
           { messages, tools: all.toJsonSchemas() },
           { signal },

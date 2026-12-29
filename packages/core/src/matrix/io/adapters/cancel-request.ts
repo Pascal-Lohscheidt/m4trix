@@ -65,10 +65,10 @@ async function sentRunId(req: ExposeRequest, maxBodyBytes: number): Promise<stri
 export async function cancelRequestedRun(
   { authorize, cancel, maxBodyBytes }: CancelCapable,
   req: ExposeRequest,
-  requestToRunId?: () => string | undefined,
+  requestToRunId?: () => string | null | undefined,
 ): Promise<void> {
   const named: { runId?: string; error?: unknown } = requestToRunId
-    ? { runId: requestToRunId() }
+    ? { runId: requestToRunId() ?? undefined }
     : await sentRunId(req, maxBodyBytes).then(
         (runId) => ({ runId }),
         (error: unknown) => ({ error }),

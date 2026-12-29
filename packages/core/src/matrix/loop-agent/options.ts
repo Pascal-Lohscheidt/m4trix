@@ -59,9 +59,9 @@ export type LoopToolDecision =
   /** Run it with this input instead. */
   | { readonly input: unknown }
   /** Do not run it, and tell the model why. */
-  | { readonly refuse: string }
+  | { readonly block: string }
   /** Ask the user first, and tell them why. */
-  | { readonly approval: string };
+  | { readonly needsApproval: string };
 
 // biome-ignore lint/suspicious/noConfusingVoidType: an async hook without a return gives a Promise<void>
 type Nothing = undefined | void;
@@ -75,7 +75,7 @@ type Nothing = undefined | void;
  *
  * When a server dies in the middle of a turn and another one goes on with it, they run again for
  * what is done again: the model call that was cut off, and each tool that runs again (see
- * `Tool#rerun`). They do not run again for what is stored.
+ * `Tool#rerunAfterCrash`). They do not run again for what is stored.
  */
 export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   /**
@@ -103,7 +103,7 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
    * call that someone approved already, or that cannot run anyway.
    *
    * With `toolSearch` and `codeTool` it is asked about the tools behind them, by their own names.
-   * Code cannot wait for a person, so a call from code with an `approval` is refused. About a
+   * Code cannot wait for a person, so a call from code with `needsApproval` is refused. About a
    * sub-agent it is asked once per task, and not about the tools that one uses.
    */
   readonly beforeTool?: (

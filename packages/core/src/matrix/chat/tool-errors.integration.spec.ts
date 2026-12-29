@@ -235,7 +235,7 @@ describe('what goes out as it is', () => {
       .define(() => 1);
     expect(await outputOf([calls('orders'), 'Ok.'], { tools: [wrong] })).toContain('Missing key');
     expect(await outputOf([calls('orders'), 'Ok.'], { tools: [slow] })).toContain('timed out');
-    const refuses = { beforeTool: () => ({ refuse: 'not today.' }) };
+    const refuses = { beforeTool: () => ({ block: 'not today.' }) };
     expect(await outputOf([calls('orders'), 'Ok.'], { tools: [broken], hooks: refuses })).toBe(
       'This call was not run: not today.',
     );

@@ -136,7 +136,6 @@ export {
   createPostgresStore,
   type PostgresQuery,
   type PostgresStore,
-  type PostgresStoreAge,
   type PostgresStoreOptions,
 } from './agent-network/stores/postgres-store.js';
 export {
@@ -366,7 +365,7 @@ export type {
   ModelUserMessage,
   ProviderData,
 } from './model/chat-model.js';
-export { type CompleteOptions, complete, type ModelCompletion } from './model/complete.js';
+export { type CompleteOptions, completeModel, type ModelCompletion } from './model/complete.js';
 export { ModelError } from './model/model-error.js';
 export { isRetryableError } from './model/provider-errors.js';
 export { type ModelRetry, type ModelRetryOptions, withFallback, withRetry } from './model/retry.js';

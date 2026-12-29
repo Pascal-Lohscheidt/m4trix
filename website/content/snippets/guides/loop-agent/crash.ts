@@ -24,6 +24,6 @@ export const charge = Tool.of({ name: 'charge', description: 'Charges the card f
 /** This bank takes no key. So nobody can tell whether the money is on its way already. */
 export const transfer = Tool.of({ name: 'transfer', description: 'Sends money to an account' })
   .input(S.Struct({ iban: S.String, amount: S.Number }))
-  .rerun(false)
+  .rerunAfterCrash(false)
   .define(({ input }) => bank.send(input));
 // #endregion payments

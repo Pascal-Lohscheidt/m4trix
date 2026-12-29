@@ -35,7 +35,7 @@ export type ChatAssistantMessage = {
     readonly runId?: string;
     readonly contextId?: string;
     readonly parts: ReadonlyArray<ChatTextPart | ChatReasoningPart | ChatToolPart>;
-    readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+    readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'unfinished';
     readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
     readonly output?: unknown;
 };
@@ -51,6 +51,7 @@ export class ChatError extends Error {
     // (undocumented)
     readonly name = "ChatError";
     readonly status?: number;
+    readonly _tag = "ChatError";
 }
 
 // @public
@@ -129,7 +130,7 @@ export type ChatToolPart = {
     readonly toolCallId: string;
     readonly toolName: string;
     readonly input: unknown;
-    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'interrupted';
+    readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'outcome-unknown';
     readonly output?: unknown;
     readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;

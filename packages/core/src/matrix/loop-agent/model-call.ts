@@ -8,7 +8,7 @@ import type {
 import {
   type CompleteOptions,
   collectAnswer,
-  complete,
+  completeModel,
   type ModelCompletion,
 } from '../model/complete.js';
 import { isDeclinedRequest } from '../model/provider-errors.js';
@@ -28,7 +28,7 @@ export async function callModel(
 ): Promise<Completion> {
   const span = run.tracing.startRun('llm', model.id, withoutFiles(request));
   try {
-    const completion = await complete(model, request, { signal: run.signal, ...callbacks });
+    const completion = await completeModel(model, request, { signal: run.signal, ...callbacks });
     const { finishReason, usage } = completion;
     // The trace finds the runs of the tools by these ids.
     const message = withOwnCallIds(completion.message);

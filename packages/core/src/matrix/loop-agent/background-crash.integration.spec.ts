@@ -140,7 +140,7 @@ test('a decision that comes while a task is told of counts, whenever the process
           subAgentTool('dig', { description: 'Digs', model: small.make(), background: true }),
           Tool.of({ name: 'pay', description: 'Pays' })
             .needsApproval()
-            .rerun(true)
+            .rerunAfterCrash(true)
             .define(() => 'paid'),
         ],
         // The run that tells of the task is at work by the time that the user decides.

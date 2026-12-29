@@ -60,7 +60,7 @@ describe('a tool behind toolSearch', () => {
         beforeTool: (call) => {
           const input = call.inputOf(pay);
           seen.push([call.toolName, call.input]);
-          if (input && input.amount > 1000) return { refuse: 'too much.' };
+          if (input && input.amount > 1000) return { block: 'too much.' };
           return input && input.amount > 100 ? { input: { amount: 100 } } : undefined;
         },
         afterTool: (call) => {
@@ -98,7 +98,9 @@ describe('a tool behind toolSearch', () => {
       {
         beforeTool: (call) => {
           const amount = call.inputOf(payIfAllowed)?.amount;
-          return amount === 300 ? { input: { amount: 299 }, approval: 'A discount.' } : undefined;
+          return amount === 300
+            ? { input: { amount: 299 }, needsApproval: 'A discount.' }
+            : undefined;
         },
       },
     );
@@ -201,7 +203,7 @@ describe('a tool that code calls', () => {
         beforeTool: (call) => {
           const input = call.inputOf(pay);
           seen.push([call.toolCallId, call.toolName]);
-          if (input && input.amount > 1000) return { refuse: 'too much.' };
+          if (input && input.amount > 1000) return { block: 'too much.' };
           return input && input.amount > 100 ? { input: { amount: 100 } } : undefined;
         },
         afterTool: (call) => {
@@ -236,7 +238,7 @@ describe('a tool that code calls', () => {
       turns(),
       {
         beforeTool: (call) =>
-          call.inputOf(payIfAllowed)?.amount === 7 ? { approval: 'Unlucky.' } : undefined,
+          call.inputOf(payIfAllowed)?.amount === 7 ? { needsApproval: 'Unlucky.' } : undefined,
       },
     );
     const run = await chat.send(says('Pay'));

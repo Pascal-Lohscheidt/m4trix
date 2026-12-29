@@ -302,7 +302,7 @@ async function randomChat(options: Options) {
     if (part.type !== 'tool-call' || !part.messages) continue;
     if (part.state === 'done') tasks.done += 1;
     if (part.state === 'failed') tasks.failed += 1;
-    if (part.state === 'interrupted') tasks.cutOff += 1;
+    if (part.state === 'outcome-unknown') tasks.cutOff += 1;
   }
   return { asked, rounds, tasks };
 }

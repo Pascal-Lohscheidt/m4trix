@@ -132,7 +132,7 @@ export type ModelToolResult = {
   readonly providerData?: ProviderData;
 };
 
-/** One piece of an answer while it is streamed. `complete` puts the pieces together. */
+/** One piece of an answer while it is streamed. `completeModel` puts the pieces together. */
 export type ModelPart = ModelTextDelta | ModelReasoningDelta | ModelToolCall | ModelFinish;
 
 export type ModelTextDelta = {

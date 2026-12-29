@@ -6,7 +6,7 @@ import type { EventEnvelope } from './agent-builder.js';
 import { AgentNetworkEvent } from './agent-network/agent-network-event.js';
 import { type AgentInbox, inboxFrom } from './inbox.js';
 import type { ModelMessage } from './model/chat-model.js';
-import { complete } from './model/complete.js';
+import { completeModel } from './model/complete.js';
 
 const Message = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
 const Result = AgentNetworkEvent.of('result', S.Struct({ value: S.Number }));
@@ -66,7 +66,7 @@ describe('an agent that is invoked without a network', () => {
         if (triggerEvent.name !== 'message') return;
         const messages: ModelMessage[] = [{ role: 'user', content: triggerEvent.payload.text }];
         for (;;) {
-          const { message, text } = await complete(model, { messages }, { signal });
+          const { message, text } = await completeModel(model, { messages }, { signal });
           if (!inbox.has([Message])) return emit(Answer.make({ text }));
           messages.push(message);
           for (const { payload } of inbox.take([Message])) {

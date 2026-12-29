@@ -15,6 +15,8 @@ export type ChatErrorKind = 'refused' | 'disconnected' | 'failed' | 'busy' | 'st
 
 /** What went wrong with a chat or a stream. `message` is for you: write your own for the user. */
 export class ChatError extends Error {
+  /** Like that of every other error of m4trix. */
+  readonly _tag = 'ChatError';
   override readonly name = 'ChatError';
   /** The HTTP status, when the server answered. */
   readonly status?: number;

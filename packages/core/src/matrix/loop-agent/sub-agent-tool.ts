@@ -44,10 +44,12 @@ export type SubAgentOptions<
   /** What it is good at. The model that hands out the tasks goes by this. */
   readonly description: string;
   /** Whether a task is only begun when someone says yes: see `Tool#needsApproval`. */
-  readonly needsApproval?: (
-    input: { readonly task: string },
-    ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>,
-  ) => boolean | Promise<boolean>;
+  readonly needsApproval?:
+    | boolean
+    | ((
+        input: { readonly task: string },
+        ctx: ToolApprovalContext<LayersFromDeps<LoopAgentDeps<TLayer, TTools>>>,
+      ) => boolean | Promise<boolean>);
   /**
    * The turn does not wait for it: the model is told at once that the task has begun, and what came
    * of it once it is over (see `subAgentTool`).
@@ -200,8 +202,9 @@ export function subAgentTool<
     .dependsOn(agent.getDependencyLayers())
     .emits([task])
     // A call that is made again goes on with the run that it had begun.
-    .rerun(true);
-  const asking = needsApproval ? tool.needsApproval(needsApproval as never) : tool;
+    .rerunAfterCrash(true);
+  const rule = needsApproval === true ? undefined : needsApproval;
+  const asking = needsApproval ? tool.needsApproval(rule as never) : tool;
   const waits = asking.define(async ({ input, run, toolCallId }) => {
     const { runId, own, event } = begun(input);
     /** With what it has said in a process that is gone. */

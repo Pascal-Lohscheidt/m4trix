@@ -28,7 +28,7 @@ export const chat = (model: ChatModel) =>
 // #endregion tool
 
 // #region first
-import { Agent, AgentNetworkEvent, complete } from '@m4trix/core';
+import { Agent, AgentNetworkEvent, completeModel } from '@m4trix/core';
 
 const Question = AgentNetworkEvent.of('question', S.Struct({ text: S.String }));
 const Answer = AgentNetworkEvent.of(
@@ -44,7 +44,7 @@ export const answerer = (model: ChatModel) =>
     .logic(async ({ triggerEvent, layers, emit, signal, reportUsage }) => {
       const question = triggerEvent.payload.text;
       const pages = await layers.Docs.search(question, 5);
-      const { text, usage } = await complete(
+      const { text, usage } = await completeModel(
         model,
         {
           system: `Answer from these pages only.\n\n${JSON.stringify(pages)}`,

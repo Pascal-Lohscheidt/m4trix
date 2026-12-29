@@ -152,9 +152,9 @@ describe('chat messages', () => {
     expect(callsIn(running).b?.state).toBe('running');
 
     const left = shows(turn, [user('Never mind')]);
-    expect(left[1]).toMatchObject({ status: 'interrupted' });
+    expect(left[1]).toMatchObject({ status: 'unfinished' });
     expect(callsIn(left).a?.state).toBe('done');
-    expect(callsIn(left).b?.state).toBe('interrupted');
+    expect(callsIn(left).b?.state).toBe('outcome-unknown');
 
     const late = shows(turn, [user('Never mind'), finished('b', 2)]);
     expect(callsIn(late).b).toMatchObject({ state: 'done', output: 2 });
@@ -187,7 +187,7 @@ describe('chat messages', () => {
       expect(messages[1]).toMatchObject({ status, runId: 'r1' });
       expect(callsIn(messages)).toMatchObject({
         a: { state: 'done' },
-        b: { state: 'interrupted' },
+        b: { state: 'outcome-unknown' },
       });
       expect(shows(turn, [user('Again?')])[1]).toEqual(messages[1]);
       // A result may be on its way still.
@@ -225,7 +225,7 @@ describe('chat messages', () => {
 
       expect(decided[1]).toMatchObject({ status: 'running', runId: 'r2' });
       expect(shows(asked, [decides('a', true), end])[1]).toMatchObject({ status, runId: 'r2' });
-      expect(callsIn(shows(asked, [decides('a', true), end])).a?.state).toBe('interrupted');
+      expect(callsIn(shows(asked, [decides('a', true), end])).a?.state).toBe('outcome-unknown');
     });
 
     test('mean the run that they are of where no user has written', () => {
@@ -446,7 +446,7 @@ describe('chat messages', () => {
 
       expect(callsIn(messages).a?.state).toBe('refused');
       expect(callsIn(messages).b).toMatchObject({ state: 'refused' });
-      expect(messages[1]).toMatchObject({ status: 'interrupted' });
+      expect(messages[1]).toMatchObject({ status: 'unfinished' });
     });
   });
 });
@@ -574,11 +574,11 @@ describe('applyChatEvent', () => {
     expect(applyChatEvent(asked, told)).toBe(asked);
   });
 
-  test('shows a call as interrupted when nobody knows whether it took effect, and the turn goes on', () => {
+  test('shows a call as such when nobody knows whether it took effect, and the turn goes on', () => {
     const told = {
       output: 'The server stopped while this call was at work.',
       isError: true,
-      interrupted: true,
+      outcomeUnknown: true,
     };
     const turn = historyOf(
       inRun('r1', user('Refund it'), step('m1', says('', call('a')))),
@@ -587,14 +587,14 @@ describe('applyChatEvent', () => {
     const messages = follow(turn);
 
     // The text of the result is for the model.
-    expect(callsIn(messages).a).toMatchObject({ state: 'interrupted' });
+    expect(callsIn(messages).a).toMatchObject({ state: 'outcome-unknown' });
     expect(callsIn(messages).a).not.toHaveProperty('output');
     expect(messages[1]).toMatchObject({ status: 'running' });
     const whole = follow([
       ...turn,
       ...historyOf(inRun('r1', { name: 'm4trix:run.completed', payload: {} })),
     ]);
-    expect(callsIn(whole).a).toMatchObject({ state: 'interrupted' });
+    expect(callsIn(whole).a).toMatchObject({ state: 'outcome-unknown' });
   });
 
   test('changes nothing for a whole turn it has shown, also when the model once said nothing', () => {
@@ -759,7 +759,7 @@ describe('applyChatEvent', () => {
       expect(decided[1]).not.toHaveProperty('runId');
       const ends = follow(streamed('r2', failed), decided);
       expect(ends[1]).toMatchObject({ status: 'failed', runId: 'r2' });
-      expect(callsIn(ends).a).toMatchObject({ state: 'interrupted' });
+      expect(callsIn(ends).a).toMatchObject({ state: 'outcome-unknown' });
       // The stream may have the decision as well.
       const told = follow(streamed('r2', decides('a', true), finished('a', 1)), decided);
       expect(told[1]).toMatchObject({ status: 'running', runId: 'r2' });
@@ -867,7 +867,7 @@ describe('applyChatEvent', () => {
       const over = partOf(applyChatEvent(working, finished('a', 'Too long.', true)), 'a');
       expect(over?.messages).toMatchObject([
         { status: 'done' },
-        { status: 'failed', parts: [{ text: 'Looking.' }, { state: 'interrupted' }] },
+        { status: 'failed', parts: [{ text: 'Looking.' }, { state: 'outcome-unknown' }] },
         { status: 'failed' },
       ]);
     });
@@ -951,8 +951,9 @@ describe('applyChatEvent', () => {
       expect(statesIn(working)).toEqual(['running', 'running', 'running', 'running']);
       const ends = [finished('a', 'It stopped.', true), ...historyOf(inRun('r1', cancelled))];
       const [failure, cutOff] = ends.map((end) => applyChatEvent(working, end));
-      expect(statesIn(failure ?? [])).toEqual(['failed', 'failed', 'interrupted', 'interrupted']);
-      expect(statesIn(cutOff ?? [])).toEqual(Array(4).fill('interrupted'));
+      const isLeft = ['outcome-unknown', 'unfinished'];
+      expect(statesIn(failure ?? [])).toEqual(['failed', 'failed', ...isLeft]);
+      expect(statesIn(cutOff ?? [])).toEqual([...isLeft, ...isLeft]);
       expect(JSON.stringify([failure, cutOff])).not.toMatch('streaming');
       // It stays like that when the turn is followed again.
       expect(follow(historyOf(calls, child, deeper), failure)).toEqual(failure);

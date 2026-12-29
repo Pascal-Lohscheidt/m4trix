@@ -48,7 +48,7 @@ In an agent of your own, `.tools()` makes the tools available as `tools`, in the
 | `tools.toAiSdk({ jsonSchema })` | The AI SDK, from version 5 |
 | `tools.toOpenAI()` | OpenAI Chat Completions, and what is compatible with it |
 | `tools.toAnthropic()` | The Messages API of Anthropic |
-| `tools.toJsonSchemas()` | `complete()` of m4trix, and anything else: `{ name, description, parameters }` |
+| `tools.toJsonSchemas()` | `completeModel()` of m4trix, and anything else: `{ name, description, parameters }` |
 
 The SDKs of OpenAI and Anthropic leave the loop to you. Inside `.logic()`:
 

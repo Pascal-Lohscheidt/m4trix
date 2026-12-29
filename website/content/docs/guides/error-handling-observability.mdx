@@ -124,7 +124,7 @@ The last two only know what you report, once per model call:
 
 <Snippet file="guides/errors/limits.ts" region="usage" title="assistant.ts" />
 
-[`complete()`](models.md#call-it-in-an-agent) returns a `usage` that fits, and the [loop agent](loop-agent.md) reports by itself. Neither knows prices, so `maxCostUsd` limits nothing until you [say what a call costs](models.md#what-a-call-costs).
+[`completeModel()`](models.md#call-it-in-an-agent) returns a `usage` that fits, and the [loop agent](loop-agent.md) reports by itself. Neither knows prices, so `maxCostUsd` limits nothing until you [say what a call costs](models.md#what-a-call-costs).
 
 What is more specific wins:
 

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { PGlite } from '@electric-sql/pglite';
+import type * as Duration from 'effect/Duration';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import type { AgentNetworkStore } from './agent-network-store.js';
@@ -9,7 +10,6 @@ import {
   createPostgresStore,
   type PostgresQuery,
   type PostgresStore,
-  type PostgresStoreAge,
   type PostgresStoreOptions,
 } from './postgres-store.js';
 import type { OpenRun, RunLedger, RunRecord } from './run-ledger.js';
@@ -237,6 +237,7 @@ describe('createPostgresStore on PGlite', () => {
       ['1.5 hours', 5_390_000, 5_410_000],
       ['2 weeks', 14 * DAY - 10_000, 14 * DAY + 10_000],
       [60_000, 50_000, 70_000],
+      [{ days: 1, hours: 12 }, 1.5 * DAY - 10_000, 1.5 * DAY + 10_000],
     ] as const)('takes the age %s', async (olderThan, younger, older) => {
       const { store, table } = await freshStore();
       for (const [contextId, millis] of [
@@ -270,7 +271,7 @@ describe('createPostgresStore on PGlite', () => {
       const key = freshKey();
       await store.append(key, makeEvent(key, 'run-1', 'a'));
 
-      const purge = store.purge({ olderThan: olderThan as PostgresStoreAge });
+      const purge = store.purge({ olderThan: olderThan as Duration.Input });
 
       await expect(purge).rejects.toThrow(/olderThan must be a positive age/);
       expect(await count(table('contexts'))).toBe(1);
@@ -472,12 +473,10 @@ describe('createPostgresStore on PGlite', () => {
       expectTypeOf(postgresStoreSchema).returns.toEqualTypeOf<string>();
     });
 
-    it('an age is a number of milliseconds or a text with a unit', () => {
-      expectTypeOf<'30 days'>().toExtend<PostgresStoreAge>();
-      expectTypeOf<'1 hour'>().toExtend<PostgresStoreAge>();
-      expectTypeOf<number>().toExtend<PostgresStoreAge>();
-      expectTypeOf<'30 parsecs'>().not.toExtend<PostgresStoreAge>();
-      expectTypeOf<'soon'>().not.toExtend<PostgresStoreAge>();
+    it('an age is a duration, as everywhere', () => {
+      expectTypeOf<Parameters<PostgresStore['purge']>[0]>().toEqualTypeOf<{
+        readonly olderThan: Duration.Input;
+      }>();
     });
   });
 });

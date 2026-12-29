@@ -684,7 +684,7 @@ describe('a detached run whose process is killed', () => {
 
   it('is told of as failed when it is given to nobody any more', async () => {
     const servers = deployment();
-    const start = { recovery: { maxAttempts: 1 } };
+    const start = { recovery: { maxCrashes: 1 } };
     const first = await order(servers, { start });
     first.kill();
     await servers.start(shop('b'), { start });

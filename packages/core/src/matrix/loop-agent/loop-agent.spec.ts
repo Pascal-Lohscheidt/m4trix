@@ -37,7 +37,7 @@ test('a loop agent works without a network, in a test that invokes it', async ()
   const model = strictModel([{ toolCalls: [{ toolName: 'pay', input: { amount: 5 } }] }, 'Paid.']);
   const pay = Tool.of({ name: 'pay', description: 'Pays' })
     .input(S.Struct({ amount: S.Number }))
-    .rerun(false)
+    .rerunAfterCrash(false)
     .define(({ input }) => `paid ${input.amount}`);
   const support = LoopAgent.of('support', { model, tools: [pay] });
   const heard: string[] = [];

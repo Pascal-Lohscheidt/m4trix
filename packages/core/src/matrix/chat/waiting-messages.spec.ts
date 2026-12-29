@@ -45,7 +45,7 @@ const inShort = (messages: ReadonlyArray<ChatMessage>) =>
       part.type === 'text' ? part.text : part.type === 'tool-call' ? part.state : part.type,
     );
     if (message.role === 'user') return `${message.isWaiting ? '?' : ''}${said}`;
-    return `> ${said}${message.status === 'interrupted' ? '!' : ''}`;
+    return `> ${said}${message.status === 'unfinished' ? '!' : ''}`;
   });
 
 /** With the ids of their events, as a stream has them. */
@@ -157,9 +157,11 @@ describe('a message whose run waits', () => {
         delta('m3', 'And'),
       ),
     ]);
-    const before = 'One,> Look,interrupted,approved,awaiting-approval,running';
+    const before = 'One,> Look,outcome-unknown,approved,awaiting-approval,running';
     expect(`${inShort(working)}`).toBe(`${before},And`);
-    expect(`${inShort(applied(second, working))}`).toContain('refused,refused,interrupted!,Two');
+    expect(`${inShort(applied(second, working))}`).toContain(
+      'refused,refused,outcome-unknown!,Two',
+    );
     const messages = applied([...second, ...queued('r2')], working);
     // But for what was being written, which comes as a whole.
     expect(`${inShort(messages)}`).toBe(`${before},?Two`);
@@ -170,7 +172,7 @@ describe('a message whose run waits', () => {
       [ApprovalDecided.make({ toolCallId: 'b', approved: false }), ...second, ...queued('r2')],
       working,
     );
-    expect(`${inShort(refused)}`).toBe('One,> Look,interrupted,running,refused,running,?Two');
+    expect(`${inShort(refused)}`).toBe('One,> Look,outcome-unknown,running,refused,running,?Two');
     expect(refused[1]).toMatchObject({ status: 'running' });
   });
 
@@ -182,7 +184,7 @@ describe('a message whose run waits', () => {
       ...queued('r2'),
       ...second,
     ]);
-    expect(inShort(cutShort)).toEqual(['One', '> Look,interrupted!', 'Two']);
+    expect(inShort(cutShort)).toEqual(['One', '> Look,outcome-unknown!', 'Two']);
   });
 
   describe('and that the run before it takes', () => {
@@ -233,7 +235,7 @@ describe('a message whose run waits', () => {
       expect(waiting[2]).toMatchObject({ id: 'message-3', runId: 'r2', contextId: 'chat' });
       // The stream has it as well, by the name the server gave it.
       const begun = applied([...inRun('r1', answer('m2', 'It is.')), ...second], waiting);
-      expect(inShort(begun)).toEqual(['One', '> Look,interrupted,It is.', 'Two']);
+      expect(inShort(begun)).toEqual(['One', '> Look,outcome-unknown,It is.', 'Two']);
       expect(begun[2]).toMatchObject({ id: 'r2-message', runId: 'r2' });
     });
 
@@ -253,13 +255,13 @@ describe('a message whose run waits', () => {
       // Or it did not have to wait.
       for (const events of [third, inRun('r3', delta('m', 'Yes'))]) {
         const messages = inShort(applied(events, waiting));
-        expect(messages.slice(0, 3)).toEqual(['One', '> Look,interrupted!', 'Three']);
+        expect(messages.slice(0, 3)).toEqual(['One', '> Look,outcome-unknown!', 'Three']);
         expect(messages.at(-1)).toBe('?Two');
       }
       // Somebody else wrote something else.
       expect(inShort(applied(eventsOf(inRun('r4', user('Four'))), waiting))).toEqual([
         'One',
-        '> Look,interrupted!',
+        '> Look,outcome-unknown!',
         'Four',
         '?Two',
         'Three',
@@ -271,7 +273,7 @@ describe('a message whose run waits', () => {
     test('is part of the chat once nobody waits before it', () => {
       const waiting = applied([...second, ...queued('r2'), user('Three')], working);
       const messages = applied(inRun('r2', ends('cancelled')), waiting);
-      expect(inShort(messages)).toEqual(['One', '> Look,interrupted!', 'Three']);
+      expect(inShort(messages)).toEqual(['One', '> Look,outcome-unknown!', 'Three']);
       expect(messages).toEqual(
         applied([user('Three')], working).map((message, at) =>
           at === 2 ? { ...message, id: 'message-4' } : message,

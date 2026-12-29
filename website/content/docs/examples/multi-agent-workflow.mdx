@@ -27,7 +27,7 @@ What happens:
 ## Change it
 
 - **Use a real model:** put `aiSdkModel(…)` in place of `scriptedModel(…)`, as in [First answer](../getting-started/hello-world.md#a-chat-with-tools).
-- **Let the desk think too:** call a model in its logic with [`complete`](../guides/models.md#call-it-in-an-agent).
+- **Let the desk think too:** call a model in its logic with [`completeModel`](../guides/models.md#call-it-in-an-agent).
 - **Put it behind a route:** clients get what is on `client`, that is the chat, and nothing of the `desk`. See [Put it behind a route](../getting-started/run-expected-output.md).
 - **Do not let the user wait forever:** give the question a limit, `ask(request, ReturnDecision, { timeout: '20 seconds' })`. If no answer comes, the tool fails, and the model gets to know.
 - **When the desk throws,** only the tool fails. The model is told what went wrong, the chat goes on, and the client gets an `m4trix:agent.error` as well.

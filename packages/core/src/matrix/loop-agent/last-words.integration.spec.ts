@@ -292,7 +292,7 @@ describe('a turn that is stopped while tools run', () => {
     expect(ended.of(ToolFinished)).toHaveLength(1);
     expect(chat.messages()[1]).toMatchObject({
       status: 'cancelled',
-      parts: [{ text: 'Two things.' }, { state: 'done' }, { state: 'interrupted' }],
+      parts: [{ text: 'Two things.' }, { state: 'done' }, { state: 'outcome-unknown' }],
     });
     await chat.send(says('And?'));
     expect(brokenRules(model.requests[1]?.messages ?? [])).toEqual([]);

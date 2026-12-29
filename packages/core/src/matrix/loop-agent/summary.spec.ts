@@ -101,9 +101,9 @@ describe('summaryOf', () => {
       '{"user":"Refund it","files":["bill.png","a/b"]}',
       '{"assistant":"One moment."}',
       '{"tool":"refund","input":{"id":7},"output":{"ok":true}}',
-      '{"tool":"refund","input":{},"interrupted":true}',
+      '{"tool":"refund","input":{},"outcomeUnknown":true}',
       '{"assistant":"Almost there."}',
-      '{"tool":"ping","interrupted":true}',
+      '{"tool":"ping","outcomeUnknown":true}',
       '{"assistant":"Done."}',
       '{"user":"And this one"}',
       '{"tool":"refund","input":{},"refusedByUser":true}',
@@ -193,7 +193,7 @@ describe('summaryOf', () => {
     expect(text?.match(/y+/)?.[0].length).toBeLessThan(1_500);
     expect(text?.match(/z+/)?.[0]).toHaveLength(1_500);
     expect(text).toContain('… (7500 more characters)"');
-    expect(text).toContain('{"tool":"refund","input":"{","interrupted":true}');
+    expect(text).toContain('{"tool":"refund","input":"{","outcomeUnknown":true}');
   });
 
   test('stays small, whatever the model writes and however often it is asked', async () => {

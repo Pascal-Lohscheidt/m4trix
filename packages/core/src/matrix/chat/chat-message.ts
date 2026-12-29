@@ -49,17 +49,11 @@ export type ChatAssistantMessage = {
    * - `failed`: its run failed. Why is in the run's `m4trix:run.failed`, for those who follow it.
    * - `cancelled`: its run was cancelled, e.g. with a stop button. What the model had said by then
    *   is there; if it was in the middle of an answer, `stopped` is `cancelled` too.
-   * - `interrupted`: the user wrote again before it had ended, and another run has read that: instead
+   * - `unfinished`: the user wrote again before it had ended, and another run has read that: instead
    *   of deciding a call, or after the process had ended with it. One that a message stops
    *   (`whenBusy: 'interrupt'`) is `cancelled`.
    */
-  readonly status:
-    | 'running'
-    | 'awaiting-approval'
-    | 'done'
-    | 'failed'
-    | 'cancelled'
-    | 'interrupted';
+  readonly status: 'running' | 'awaiting-approval' | 'done' | 'failed' | 'cancelled' | 'unfinished';
   /** Why the turn ended before the model was done. */
   readonly stopped?: 'max-steps' | 'cancelled' | 'length' | 'content-filter';
   /** The answer of an agent with an `output` schema, in its JSON form. */
@@ -107,8 +101,8 @@ export type ChatToolPart = {
    * - `awaiting-approval`: show `input` and `reason`, answer with an `ApprovalDecided`.
    * - `approved`: allowed, but it only runs once all others of its step are decided.
    * - `refused`: not run. The user said no, or wrote something else.
-   * - `interrupted`: the turn ended without a result, or the server died in the middle of a call that
-   *   must not run again. It may have taken effect.
+   * - `outcome-unknown`: the turn ended without a result, or the server died in the middle of a call
+   *   that must not run again. It may have taken effect.
    */
   readonly state:
     | 'running'
@@ -117,7 +111,7 @@ export type ChatToolPart = {
     | 'awaiting-approval'
     | 'approved'
     | 'refused'
-    | 'interrupted';
+    | 'outcome-unknown';
   readonly output?: unknown;
   /**
    * The call has begun a task in the background, and the turn went on without it (see
@@ -138,7 +132,7 @@ export type ChatToolPart = {
    * What the sub-agent of this call says and does (see `subAgentTool`), its own sub-agents
    * included. Live only, from a stream with `children: true`: after a reload there is just the
    * result, `output`. None before it has said something. If it is still at work when the call is
-   * `failed` or `interrupted`, so is its turn. A tool of your own may begin several: each has
+   * `failed` or `outcome-unknown`, its turn is `failed` or `unfinished`. A tool of your own may begin several: each has
    * messages of its own, one after the other, with its own `contextId`.
    */
   readonly messages?: ReadonlyArray<ChatMessage>;

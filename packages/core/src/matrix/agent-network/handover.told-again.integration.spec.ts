@@ -91,7 +91,7 @@ describe('an agent that has looked into its inbox right before its app stops', (
     const stopped = old.app.stop();
     await wait(SECOND);
     // Nobody else has it, as what the agent was told is not stored yet.
-    expect(await servers.record('r')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await servers.record('r')).toMatchObject({ epoch: 1, claimable: false });
     goOn();
     await soon(stopped);
     expect(await saidIn(servers)).toEqual(['took [second]']);

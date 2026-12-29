@@ -47,14 +47,14 @@ export type ModelCompletion = {
  * `signal.reason` once `signal` aborts.
  *
  * ```ts
- * const { message, text, toolCalls, usage } = await complete(model, { system, messages, tools }, {
+ * const { message, text, toolCalls, usage } = await completeModel(model, { system, messages, tools }, {
  *   signal,
  *   onText: (text) => emit(AnswerDelta.make({ text })),
  * });
  * reportUsage(usage);
  * ```
  */
-export async function complete(
+export async function completeModel(
   model: ChatModel,
   request: ModelRequest,
   options: CompleteOptions = {},

@@ -293,10 +293,10 @@ A turn does not end with its server. Another one takes it over and goes on after
 | --- | --- | --- |
 | only reads, or may do its work twice | Nothing | runs again |
 | pays, sends or orders, and the service takes a key | Put the step into [`once`](crash-recovery.md#use-once), and pass on [a key](crash-recovery.md#pass-on-a-key) | runs again. When the step is stored, it gets the result. When it is not, the service knows the key |
-| pays, sends or orders, and the service takes no key | `.rerun(false)` | does not run again. The model is told that nobody knows whether it took effect |
-| [asks first](#ask-before-a-tool-runs) | Nothing. `false` is the default here | does not run again. With `once` in it, you can set `.rerun(true)` |
+| pays, sends or orders, and the service takes no key | `.rerunAfterCrash(false)` | does not run again. The model is told that nobody knows whether it took effect |
+| [asks first](#ask-before-a-tool-runs) | Nothing. `false` is the default here | does not run again. With `once` in it, you can set `.rerunAfterCrash(true)` |
 
-**Next to a tool with `.rerun(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user. On the page such a call has the `state: 'interrupted'`, not `'failed'`: it may have taken effect.
+**Next to a tool with `.rerunAfterCrash(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user. On the page such a call has the `state: 'outcome-unknown'`, not `'failed'`: it may have taken effect.
 
 **When you stop the server with [`app.stop()`](deployment.md#deploy-without-losing-a-turn),** this is only about calls that take longer than 5 seconds from then on, or begin a new step in `once`, an `ask` or a `run` in that time. The others end first, and their results count.
 
@@ -305,7 +305,7 @@ This is what becomes of the rest of the turn:
 - **When the model was speaking,** it is asked again. The page drops the half answer.
 - **Calls that have a stored result** do not run again, also when others of the same step do.
 - **A [sub-agent](#sub-agents)** goes on where it was, too. After a task [in the background](#sub-agents-in-the-background) the agent tells the user once.
-- **[Code that calls tools](tool-sources.md#code-that-calls-tools)** runs again from its start. It does not when one of its tools has `.rerun(false)`.
+- **[Code that calls tools](tool-sources.md#code-that-calls-tools)** runs again from its start. It does not when one of its tools has `.rerunAfterCrash(false)`.
 - **A turn that waits for a decision** is over, so there is nothing to take over. Any server can take the decision.
 - **[Guardrails](#guardrails-and-logs)** are asked again about what is done again, but not about what is stored. `afterTool` is not asked about a call of which nobody knows the result.
 - **`usage` and [budgets](error-handling-observability.md#run-limits-usage-and-budgets)** lack what this turn had used until the crash. When you stop the server with `app.stop()`, it counts.
@@ -327,7 +327,7 @@ Another server takes the turn after 30 seconds, or after your [`lease`](../api-r
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. A turn whose server died stays `'running'` until [another one takes it](#when-the-server-dies), and for good when there is none that shares the store.
 - **A turn that goes over its [budget](error-handling-observability.md#run-limits-usage-and-budgets)** still gives the answer that did it. When it was a step with tools instead, they do not run, the step is not kept, and the run fails.
-- **A call that was interrupted** may have done something. It has the `state: 'interrupted'` on the page. The model is told so, and to check before it calls the tool again.
+- **A call that was cut off** may have done something. It has the `state: 'outcome-unknown'` on the page. The model is told so, and to check before it calls the tool again.
 - **Usage and traces:** each model call is reported with `reportUsage`, and has a span in the [trace](observability.md#traces) next to those of the tools.
 
 ## An agent of your own
@@ -339,7 +339,7 @@ The events work without `LoopAgent`. Emit them from an agent you write yourself,
 | `UserMessage` | The user wrote; starts a turn |
 | `TextDelta`, `ReasoningDelta` | A piece of what the model writes or thinks (not stored) |
 | `MessageDiscarded` | The model starts over: drop the pieces with this `messageId` (not stored) |
-| `ModelRetried` | A model call failed and is made again after `delay` ms (not stored) |
+| `ModelRetried` | A model call failed and is made again after `delayMs` (not stored) |
 | `ConversationSummarized` | A summary has replaced the older part of a [long chat](#long-chats), for the model (not stored) |
 | `AssistantStep` | What the model said and which tools it called; the turn goes on |
 | `ToolStarted`, `ToolFinished` | A tool runs; its result |

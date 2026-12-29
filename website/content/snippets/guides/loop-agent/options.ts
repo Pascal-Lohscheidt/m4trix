@@ -46,8 +46,8 @@ export const guarded = LoopAgent.of('support', {
   // Allow a call (return nothing), refuse it, change its input, or ask the user first.
   beforeTool: (call) => {
     const input = call.inputOf(refund); // typed, and only for calls of this tool
-    if (input && input.amount > 500) return { refuse: 'More than 500 is for a manager to decide.' };
-    if (input && input.amount > 50) return { approval: `Give ${input.amount} back?` };
+    if (input && input.amount > 500) return { block: 'More than 500 is for a manager to decide.' };
+    if (input && input.amount > 50) return { needsApproval: `Give ${input.amount} back?` };
   },
   // See, or change, what a tool returned.
   afterTool: async (call, result, { principal }) => {

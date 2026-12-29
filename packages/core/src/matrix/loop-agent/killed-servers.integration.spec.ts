@@ -189,7 +189,7 @@ const shop = (store: string, standsStillAt: Point | undefined, lease: string) =>
     endsOn(AssistantMessage);
     endsOn(ApprovalRequested);
   }, { store, name: 'shop', lease: '${lease}' });
-  const chat = chatEndpoint(await network.start({ recovery: { maxAttempts: 99 } }));
+  const chat = chatEndpoint(await network.start({ recovery: { maxCrashes: 99 } }));
   createServer(async (req, res) => {
     const body = await new Response(Readable.toWeb(req)).text();
     const { method, headers } = req;
@@ -416,7 +416,8 @@ describe.each(kinds)('a turn whose server is killed, with a store %s', (_, open)
     // Whoever has a page open does not hear of any of this.
     expect(chat.errors()).toEqual([]);
     expect(chat.page()).toMatchObject([{ role: 'user' }, { role: 'assistant', status: 'done' }]);
-    const shown = refund === UNKNOWN ? { state: 'interrupted' } : { state: 'done', output: refund };
+    const shown =
+      refund === UNKNOWN ? { state: 'outcome-unknown' } : { state: 'done', output: refund };
     expect(refundOf(chat)).toMatchObject({ ...shown, approved: true });
     const lines = chat.lines();
     const all = lines.join('\n');

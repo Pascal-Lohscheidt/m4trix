@@ -309,7 +309,7 @@ export function createAbandonedRuns(options: {
         takers.delete(takeOver);
       };
     },
-    has: (record) => record.open && (record.abandoned || ownerOf(record) !== undefined),
+    has: (record) => record.open && (record.claimable || ownerOf(record) !== undefined),
     end: (record, ownership, foundBy) => {
       if (ending) return ending;
       ending = endNow(record, ownership, foundBy)

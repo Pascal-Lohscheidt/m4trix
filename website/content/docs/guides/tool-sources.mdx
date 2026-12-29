@@ -34,7 +34,7 @@ All tools work alike: they get the agent's [layers](../getting-started/how-to.md
 - **Make the source once and keep it.** It asks the server for its tools when an agent first needs them and keeps the list.
 - **When the list changes,** call `refresh()`, as above. The source also asks again when the server says that it does not know a tool.
 - **Names change if they must.** `repo.read` becomes `github_repo_read`, because providers refuse a dot. The server still gets its own name.
-- **A call runs again when your server dies** in the middle of it. For tools that create or send something, say no with `rerun`, as above. The [loop agent](loop-agent.md#when-the-server-dies) then tells the model that nobody knows whether the call took effect.
+- **A call runs again when your server dies** in the middle of it. For tools that create or send something, say no with `rerunAfterCrash`, as above. The [loop agent](loop-agent.md#when-the-server-dies) then tells the model that nobody knows whether the call took effect.
 - **Some tools are left out:** those that only run as tasks, those whose input is not an object, and those whose description and input schema have more than 50,000 characters together.
 - **A longer output schema is dropped,** and the tool stays. Only [`codeTool`](#code-that-calls-tools) shows these schemas to the model.
 
@@ -47,7 +47,7 @@ Names, descriptions, schemas and results are text that somebody else wrote and y
 - Connect servers you trust, and list the tools you need in `include`. Then a tool that the server adds later does not reach the model.
 - Think about what the tools can do **together**. Reading private data, reading what strangers wrote and sending something out are fine alone, but not in one agent.
 - Do not rely on what a tool's description promises.
-- Let a person decide about calls that change something: `beforeTool` of a [loop agent](loop-agent.md#guardrails-and-logs) may return `{ approval: 'Why' }` for any tool.
+- Let a person decide about calls that change something: `beforeTool` of a [loop agent](loop-agent.md#guardrails-and-logs) may return `{ needsApproval: 'Why' }` for any tool.
 
 ### When a server is down
 
@@ -79,7 +79,7 @@ For calls of more than 10 minutes with progress, set `maxTotalTimeout` too. With
 
 <Snippet file="guides/tool-sources/more.ts" region="json-schema" title="weather.ts" />
 
-The model gets the schema as it is. `needsApproval` works [as with other tools](loop-agent.md#ask-before-a-tool-runs), and so does [`rerun: false`](loop-agent.md#when-the-server-dies). The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
+The model gets the schema as it is. `needsApproval` works [as with other tools](loop-agent.md#ask-before-a-tool-runs), and so does [`rerunAfterCrash: false`](loop-agent.md#when-the-server-dies). The input is checked before `execute` runs, and the model is told what is wrong and where. **Not everything in a JSON Schema is checked:** types, required fields, `enum`, `anyOf` and limits are; `pattern`, `format`, `not`, `if` and a few others are not. Check those in `execute` when it matters.
 
 ## Many tools: search
 

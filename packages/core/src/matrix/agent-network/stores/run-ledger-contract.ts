@@ -141,7 +141,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         open: true,
         network,
         owner,
-        abandoned: false,
+        claimable: false,
         crashes: 0,
         rootRunId: run.runId,
         idempotencyKey: 'order-1',
@@ -879,7 +879,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await runs.claim({ ...claim, owner: unique('process') })).toEqual([]);
 
       await runs.release(run.owner);
-      expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(true);
+      expect((await runs.get(run.key, run.runId))?.claimable).toEqual(true);
       const { owner, claimed } = await takeOver(run.owner);
 
       const mine: RunRecord = { ...run, owner, epoch: 2, crashes: 0 };
@@ -1044,8 +1044,8 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       // A heartbeat that was still on its way does not take the lease back.
       const { lapses } = await runs.heartbeat({ owner: run.owner, leaseMs: LONG_LEASE });
-      expect(lapses > 0).toEqual(true);
-      expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(true);
+      expect({ lapses }).toEqual({ lapses: Math.max(lapses, 1) });
+      expect((await runs.get(run.key, run.runId))?.claimable).toEqual(true);
 
       const other = await open({ owner: unique('process') });
       await runs.release(other.owner);
@@ -1054,7 +1054,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       // A run it still opens is everybody's.
       const late = await open({ key: run.key });
-      expect((await runs.get(late.key, late.runId))?.abandoned).toEqual(true);
+      expect((await runs.get(late.key, late.runId))?.claimable).toEqual(true);
       const claimed = await runs.claim({ ...claim, owner: unique('process') });
       expect(runIds(claimed).sort()).toEqual([run.runId, other.runId, late.runId].sort());
     });
@@ -1078,7 +1078,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       for (const run of [root, child]) {
         const found = await runs.get(run.key, run.runId);
-        expect([found?.open, found?.abandoned, found?.epoch]).toEqual([true, true, 1]);
+        expect([found?.open, found?.claimable, found?.epoch]).toEqual([true, true, 1]);
       }
       expect(await runs.owned(other.owner)).toEqual([other]);
       expect(await beat(runs, other.owner)).toEqual([]);
@@ -1092,7 +1092,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const event = makeEvent(other.key, other.runId, 'a');
       expect(await outcomeOf(store.append(other.key, event, other))).toEqual('done');
       const late = await open({ owner: other.owner });
-      expect((await runs.get(late.key, late.runId))?.abandoned).toEqual(false);
+      expect((await runs.get(late.key, late.runId))?.claimable).toEqual(false);
     });
 
     it('gives up the whole tree also for a run that is not its root', async ({
@@ -1229,7 +1229,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         expect(await outcomeOf(store.append(run.key, event, run))).toEqual('refused');
         expect(await outcomeOf(runs.close(run))).toEqual('refused');
         const { lapses } = await runs.heartbeat({ owner: run.owner, leaseMs: LONG_LEASE });
-        expect(lapses > 0).toEqual(true);
+        expect({ lapses }).toEqual({ lapses: Math.max(lapses, 1) });
         expect(await runs.owned(run.owner)).toEqual([]);
       },
       'durable',
@@ -1246,7 +1246,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         await wait(2 * SHORT_LEASE);
         const claim = { owner: unique('process'), leaseMs: LONG_LEASE, network, limit: 10 };
         expect(await runs.claim(claim)).toEqual([]);
-        expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(false);
+        expect((await runs.get(run.key, run.runId))?.claimable).toEqual(false);
 
         // A shorter lease does not cut a longer one: the calls may arrive in any order.
         await runs.heartbeat({ owner, leaseMs: 1 });
@@ -1261,11 +1261,11 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       'runs nobody claimed are still their owner’s after a lapse, and it learns of it',
       async ({ store, runs, open, network, owner }) => {
         const run = await open({ leaseMs: SHORT_LEASE });
-        const abandoned = await eventually(async () => {
+        const claimable = await eventually(async () => {
           const record = await runs.get(run.key, run.runId);
-          return record?.abandoned ? record : undefined;
+          return record?.claimable ? record : undefined;
         });
-        expect(abandoned?.epoch).toEqual(1);
+        expect(claimable?.epoch).toEqual(1);
 
         // Whatever it calls first renews the lease; the lapse is not forgotten by that.
         const own = { owner, leaseMs: LONG_LEASE, network, limit: 10 };
@@ -1323,7 +1323,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const run = await open({ leaseMs: 1 });
       await wait(10);
 
-      expect((await runs.get(run.key, run.runId))?.abandoned).toEqual(false);
+      expect((await runs.get(run.key, run.runId))?.claimable).toEqual(false);
       expect(await claimOnce(runs, network)).toEqual([]);
       expect((await runs.heartbeat({ owner, leaseMs: 1 })).lapses).toEqual(0);
     });

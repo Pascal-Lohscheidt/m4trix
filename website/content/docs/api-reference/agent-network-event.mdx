@@ -56,7 +56,7 @@ An event with its [`meta`](#meta), for a [test](../guides/testing.md). In a netw
 For what is only worth something at this moment: pieces of an answer, progress.
 
 - **It is not stored.** It is missing in `history` and in folds, and a client that reconnects does not get it again.
-- **It may be dropped.** When too many events wait for an agent, a new transient one takes the place of the oldest transient one. Clients that are connected get all of them.
+- **It may be dropped.** When too many events wait for an agent, a new transient one takes the place of the oldest transient one. A client that is connected gets all of them, unless it [reads too slowly](../guides/streaming.md#slow-clients).
 - **It does not count** for `maxEvents`.
 - **It may hold a secret.** A field of `S.Redacted(S.String)` is sent to clients as `"<redacted>"`. In an event that is stored, such a field makes [setup](agent-network.md#wiring-check) throw.
 

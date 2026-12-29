@@ -237,7 +237,7 @@ describe('a run that waits for its turn', () => {
     await soon(door.opened);
     expect(await all.servers.record(all.waits, all.waits)).toMatchObject({
       open: true,
-      abandoned: true,
+      claimable: true,
     });
   });
 });

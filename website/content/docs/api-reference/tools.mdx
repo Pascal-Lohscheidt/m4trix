@@ -25,7 +25,7 @@ Each returns a new `Tool`. Only `.define` is needed.
 | `.timeout(duration)` | Ends each attempt after this time and aborts its `signal`. Off by default |
 | `.retry({ times, backoff? })` | Runs it again when it **throws**. Off by default |
 | `.needsApproval(rule?)` | Runs only when somebody [said yes](#needs-approval) |
-| `.rerun(again)` | Whether a [loop agent](../guides/loop-agent.md#when-the-server-dies) runs a call again when its server died in the middle of it. Default: `true`, and `false` with `.needsApproval()`. Set `false` for what must not happen twice, unless [`once`](../guides/crash-recovery.md#use-once) sees to that |
+| `.rerunAfterCrash(again)` | Whether a [loop agent](../guides/loop-agent.md#when-the-server-dies) runs a call again when its server died in the middle of it. Default: `true`, and `false` with `.needsApproval()`. Set `false` for what must not happen twice, unless [`once`](../guides/crash-recovery.md#use-once) sees to that |
 
 `times` counts the extra attempts. `backoff: { base, factor, max }` waits `base` before the first, and `factor` times longer before each next one (default `2`), up to `max`. Without `backoff` it does not wait. Wrong input, wrong output and a timeout are not retried.
 
@@ -58,7 +58,7 @@ A finished tool can bring the agents that do its work, in `agents`. What it begi
 |--------|---|
 | `get(tool)` | One tool that you know, to [call it yourself](#call-a-tool) |
 | `toTools()` | All of them as [bound tools](#call-a-tool), for the calls of a model |
-| `toJsonSchemas()` | `{ name, description, parameters }` for each: what [`complete()`](../guides/models.md#tool-calls) takes |
+| `toJsonSchemas()` | `{ name, description, parameters }` for each: what [`completeModel()`](../guides/models.md#tool-calls) takes |
 | `toAiSdk({ jsonSchema })` | For the AI SDK. Pass `jsonSchema` from `ai`. The SDK then calls the tools |
 | `toOpenAI()` | For OpenAI Chat Completions |
 | `toAnthropic()` | For the Messages API of Anthropic |

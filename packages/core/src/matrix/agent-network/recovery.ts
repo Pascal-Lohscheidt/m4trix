@@ -93,16 +93,16 @@ export type RecoveryOptions = {
    * After two of these crashes, a run goes on only once the others do, and one such run after the
    * other: so it does not take them with it.
    */
-  readonly maxAttempts?: number;
+  readonly maxCrashes?: number;
 };
 
 type Settings = {
   readonly principal: PrincipalOf;
   readonly pollMs: number | undefined;
-  readonly maxAttempts: number;
+  readonly maxCrashes: number;
 };
 
-const DEFAULT_ATTEMPTS = 3;
+const DEFAULT_CRASHES = 3;
 /** After so many crashes in vain a tree of runs may be the reason (see `createSuspects`). */
 const SUSPECT = 2;
 /** How long `recovery.principal` may take. */
@@ -117,18 +117,18 @@ export function pickRecovery(
   const {
     principal = (id: string) => ({ id }),
     poll,
-    maxAttempts = DEFAULT_ATTEMPTS,
+    maxCrashes = DEFAULT_CRASHES,
   } = recovery ?? {};
   if (typeof principal !== 'function') {
     throw new Error(`${where}: recovery.principal must be a function that takes the id of one`);
   }
-  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+  if (!Number.isInteger(maxCrashes) || maxCrashes < 1) {
     throw new Error(
-      `${where}: recovery.maxAttempts must be a positive integer, got ${String(maxAttempts)}`,
+      `${where}: recovery.maxCrashes must be a positive integer, got ${String(maxCrashes)}`,
     );
   }
   const pollMs = poll === undefined ? undefined : someMillisOf(poll, `${where}: recovery.poll`);
-  return { principal: checked(principal), pollMs, maxAttempts };
+  return { principal: checked(principal), pollMs, maxCrashes };
 }
 
 /** Rejects when `find` gives something else than the principal it is asked for, or nothing in time. */
@@ -200,7 +200,7 @@ export function createRecovery(own: {
   readonly settings: Settings;
 }): Recovery {
   const { network, plane, starter, ownership, store, ledger, settings } = own;
-  const { maxAttempts, pollMs = beatOf(network.getLeaseMillis()) } = settings;
+  const { maxCrashes, pollMs = beatOf(network.getLeaseMillis()) } = settings;
   const internals = internalsOf(plane);
   const logger: Required<NetworkLogger> = internals.logger;
   const { abandoned, reports } = network.getRunPlaces(store);
@@ -762,7 +762,7 @@ export function createRecovery(own: {
       const itsTurn = suspects.inTurn(open, lasted, () => goOn(open, isRead, true));
       return Promise.race([itsTurn, suspectsStopped]);
     };
-    if (unread >= Math.max(maxAttempts, DEFAULT_ATTEMPTS)) return giveUp(unread);
+    if (unread >= Math.max(maxCrashes, DEFAULT_CRASHES)) return giveUp(unread);
     if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
     const reading = readNote(first);
     const isLate = isGivenBack(first, notes);
@@ -774,8 +774,8 @@ export function createRecovery(own: {
       ended: sumOf(found.map(({ ended, begunInEnded }) => ended.size + begunInEnded)),
     };
     const { inVain } = pastOf(first, notes, now);
-    if (inVain >= maxAttempts) return giveUp(inVain);
-    if (inVain >= Math.min(SUSPECT, maxAttempts - 1 || 1) && !isItsTurn) return waitForTurn(inVain);
+    if (inVain >= maxCrashes) return giveUp(inVain);
+    if (inVain >= Math.min(SUSPECT, maxCrashes - 1 || 1) && !isItsTurn) return waitForTurn(inVain);
     if (found.some(({ data, principal }) => data.principalId !== undefined && !principal)) {
       return abandoned.endAll(
         open,

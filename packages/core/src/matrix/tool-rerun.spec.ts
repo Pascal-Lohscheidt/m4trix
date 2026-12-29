@@ -11,9 +11,12 @@ const pay = Tool.of({ name: 'pay', description: 'Pays' }).input(S.Struct({ amoun
 
 /** What a tool says of it: its definition, and the tool that an agent has, are to say the same. */
 const rerunOf = (tool: AnyToolDefinition | ToolDefinition<never, unknown>) => {
-  const { rerun, bind } = tool as unknown as Pick<ToolDefinition, 'rerun' | 'bind'>;
-  expect(bind({ layers: {} }).rerun).toBe(rerun);
-  return rerun;
+  const { rerunAfterCrash, bind } = tool as unknown as Pick<
+    ToolDefinition,
+    'rerunAfterCrash' | 'bind'
+  >;
+  expect(bind({ layers: {} }).rerunAfterCrash).toBe(rerunAfterCrash);
+  return rerunAfterCrash;
 };
 const toolsOf = (source: ToolSource) =>
   source({ messages: [], signal: new AbortController().signal } as never);
@@ -30,14 +33,14 @@ describe('whether a tool runs again after a crash', () => {
       rerunOf(
         pay
           .needsApproval()
-          .rerun(true)
+          .rerunAfterCrash(true)
           .define(() => 'paid'),
       ),
     ).toBe(true);
     expect(
       rerunOf(
         pay
-          .rerun(true)
+          .rerunAfterCrash(true)
           .needsApproval()
           .define(() => 'paid'),
       ),
@@ -45,20 +48,20 @@ describe('whether a tool runs again after a crash', () => {
   });
 
   test('is what the tool says, and keeps the types of its input and output', () => {
-    const once = pay.rerun(false).define(({ input }) => {
+    const once = pay.rerunAfterCrash(false).define(({ input }) => {
       expectTypeOf(input).toEqualTypeOf<{ readonly amount: number }>();
       return { paid: input.amount };
     });
     expectTypeOf(once).toEqualTypeOf<
       ToolDefinition<{ readonly amount: number }, { paid: number }, never, never>
     >();
-    expectTypeOf(once.rerun).toEqualTypeOf<boolean | undefined>();
+    expectTypeOf(once.rerunAfterCrash).toEqualTypeOf<boolean | undefined>();
     expect(rerunOf(once)).toBe(false);
     expect(
       rerunOf(
         pay
-          .rerun(false)
-          .rerun(true)
+          .rerunAfterCrash(false)
+          .rerunAfterCrash(true)
           .define(() => 'paid'),
       ),
     ).toBe(true);
@@ -72,7 +75,7 @@ describe('whether a tool runs again after a crash', () => {
       execute: () => 'paid',
     };
     expect(rerunOf(Tool.fromJsonSchema(options))).toBeUndefined();
-    expect(rerunOf(Tool.fromJsonSchema({ ...options, rerun: false }))).toBe(false);
+    expect(rerunOf(Tool.fromJsonSchema({ ...options, rerunAfterCrash: false }))).toBe(false);
     expect(rerunOf(Tool.fromJsonSchema({ ...options, needsApproval: () => true }))).toBe(false);
   });
 
@@ -83,7 +86,7 @@ describe('whether a tool runs again after a crash', () => {
       }),
       callTool: async () => ({}),
     } satisfies McpClient;
-    const source = mcpTools(client, { prefix: 'shop', rerun: (name) => name !== 'pay' });
+    const source = mcpTools(client, { prefix: 'shop', rerunAfterCrash: (name) => name !== 'pay' });
     const tools = await toolsOf(source);
     expect(tools.map((tool) => [tool.schema.name, rerunOf(tool)])).toEqual([
       ['shop_pay', false],
@@ -95,7 +98,7 @@ describe('whether a tool runs again after a crash', () => {
   test('is no for code that may call a tool that does not', async () => {
     const run = async () => 'done';
     const look = Tool.of({ name: 'look', description: 'Looks' }).define(() => 'seen');
-    const once = pay.rerun(false).define(() => 'paid');
+    const once = pay.rerunAfterCrash(false).define(() => 'paid');
     expect((await toolsOf(codeTool({ tools: [look], run }))).map(rerunOf)).toEqual([undefined]);
     expect((await toolsOf(codeTool({ tools: [look, once], run }))).map(rerunOf)).toEqual([false]);
     // Behind one another, too.

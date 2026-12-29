@@ -190,7 +190,7 @@ describe('beforeTool', () => {
           { readonly amount: number; readonly on?: Date | undefined } | undefined
         >();
         if (!input) return undefined;
-        if (input.amount > 1000) return { refuse: 'more than 1000 is never paid.' };
+        if (input.amount > 1000) return { block: 'more than 1000 is never paid.' };
         if (input.amount > 100) return { input: { amount: 100, on: '1970-01-01T00:00:00.000Z' } };
         return undefined;
       },
@@ -318,7 +318,7 @@ test('the functions know the agent and who asks', async () => {
     },
     beforeTool: (_, { layers, signal }) => {
       expect(signal.aborted).toBe(false);
-      return layers.Till.open ? undefined : { refuse: 'closed.' };
+      return layers.Till.open ? undefined : { block: 'closed.' };
     },
     afterTool: (_call, _result, { principal }) => {
       principals.push(principal);

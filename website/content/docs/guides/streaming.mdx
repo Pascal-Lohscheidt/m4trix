@@ -60,7 +60,7 @@ data: {"name":"m4trix:run.completed","meta":{…},"payload":{"reason":"terminal-
 - **A lost connection** is taken up again, waiting a little longer after each try. You get what was missing, but for the transient events.
 - **It throws a `ChatError`** when the server refuses the request (`refused`, with the `status`), or when it cannot be reached (`disconnected`).
 - **An error of the run is not an error of the request:** the response is a 200, and the last event is `m4trix:run.failed`. Show the user something then.
-- **The start event is sent once.** When the connection is lost before the server has answered, nobody knows whether the run began, and it throws instead of trying again.
+- **The event counts once.** When the connection is lost before the server has answered, nobody knows whether the run began. The event is sent again then, with the same [`Idempotency-Key`](../api-reference/io-adapters.md#send-a-request-again), so there is one run.
 
 For a `fetch` of your own, send `content-type: application/json`. Without it the body is not read, and the answer is a 400 that says so.
 

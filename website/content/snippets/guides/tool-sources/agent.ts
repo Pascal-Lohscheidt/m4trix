@@ -3,7 +3,7 @@ import {
   Agent,
   AgentNetworkEvent,
   type ChatModel,
-  complete,
+  completeModel,
   DependencyLayer,
   type ModelMessage,
   type ModelToolResult,
@@ -26,7 +26,7 @@ export const assistant = Agent.of('assistant')
     for (let step = 0; step < 20; step++) {
       // The tools of the agent and those of GitHub. Quick: the list is only asked for once.
       const all = await tools.with([github], { messages });
-      const { message, toolCalls, text } = await complete(
+      const { message, toolCalls, text } = await completeModel(
         layers.Llm,
         { messages, tools: all.toJsonSchemas() },
         { signal },

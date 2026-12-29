@@ -87,7 +87,7 @@ describe('a run that nothing holds up', () => {
     const { servers, old } = await atWorkIn(['slow', 'quick']);
     const stopped = old.app.stop();
     expect(await timeOf(() => untilOverIn(servers, 'quick'))).toBeLessThan(SOON);
-    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, claimable: false });
     await soon(stopped);
     await untilOverIn(servers, 'slow');
     for (const chat of ['quick', 'slow']) await expectWhole(servers, chat);
@@ -98,7 +98,7 @@ describe('a run that nothing holds up', () => {
     const { servers, old } = await atWorkIn(['slow', 'quick']);
     const stopped = old.app.stop({ drain: '3 seconds' });
     await wait(2.9 * SECOND);
-    expect(await recordOf(servers, 'quick')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'quick')).toMatchObject({ epoch: 1, claimable: false });
     expect(await timeOf(() => untilOverIn(servers, 'quick'))).toBeLessThan(SOON);
     await soon(stopped);
     await untilOverIn(servers, 'slow');
@@ -116,14 +116,14 @@ describe('a run that nothing holds up', () => {
     await soon(first.app.stop());
     await waitUntil(async () => {
       for (const chat of ['slow', 'quick']) {
-        expect(await recordOf(servers, chat)).toMatchObject({ epoch: 2, abandoned: false });
+        expect(await recordOf(servers, chat)).toMatchObject({ epoch: 2, claimable: false });
         expect(await servers.log(chat)).toContain('run.recovered');
       }
     });
     await servers.start(staff('third'));
     const stopped = second.app.stop();
     expect(await timeOf(() => untilOverIn(servers, 'quick'))).toBeLessThan(SOON);
-    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 2, abandoned: false });
+    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 2, claimable: false });
     await soon(stopped);
     await untilOverIn(servers, 'slow');
     for (const chat of ['quick', 'slow']) {
@@ -188,7 +188,7 @@ describe('each run by itself', () => {
     const { servers, old } = await atWorkIn(['slow', 'quick']);
     const stopped = old.app.stop();
     await wait(4.9 * SECOND);
-    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, claimable: false });
     expect(await servers.log('slow')).toEqual(['go', 'draft']);
     await soon(stopped);
     await untilOverIn(servers, 'slow');
@@ -233,7 +233,7 @@ describe('the runs that were begun in it', () => {
     expect(await timeOf(() => untilOverIn(servers, 'quick'))).toBeLessThan(SOON);
     // The agent that waits is through at once. The run that it waits for is not.
     await wait(4.9 * SECOND - SOON);
-    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'slow')).toMatchObject({ epoch: 1, claimable: false });
     await soon(stopped);
     await untilOverIn(servers, 'slow');
     for (const chat of ['quick', 'slow']) {
@@ -318,7 +318,7 @@ describe('a store that has trouble with that', () => {
     );
     const stopped = old.app.stop();
     await wait(4.9 * SECOND);
-    expect(await recordOf(servers, 'quick')).toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'quick')).toMatchObject({ epoch: 1, claimable: false });
     await soon(stopped);
     expect(calls).toEqual(['runs.release']);
     for (const chat of ['quick', 'slow']) {
@@ -387,7 +387,7 @@ describe('who reads a run in the process that stops', () => {
     await wait(SECOND);
     expect(ends).toEqual(['quick']);
     // It is another one's by then, or free to be.
-    expect(await recordOf(servers, 'quick')).not.toMatchObject({ epoch: 1, abandoned: false });
+    expect(await recordOf(servers, 'quick')).not.toMatchObject({ epoch: 1, claimable: false });
     // Who comes back to the one that stops is not sent away again and again.
     const again = pageOf(old, 'quick', { isOfAll, last: quick.lastEventId() });
     let isAgainOver = false;

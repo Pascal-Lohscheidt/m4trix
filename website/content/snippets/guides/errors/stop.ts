@@ -6,7 +6,7 @@ const Delta = AgentNetworkEvent.of('delta', S.Struct({ text: S.String }), { tran
 const Answer = AgentNetworkEvent.of('answer', S.Struct({ text: S.String, isWhole: S.Boolean }));
 
 // #region last-words
-import { Agent, complete } from '@m4trix/core';
+import { Agent, completeModel } from '@m4trix/core';
 
 const writer = Agent.of('writer')
   .listensTo([Question])
@@ -19,7 +19,7 @@ const writer = Agent.of('writer')
       emit(Delta.make({ text: piece }));
     };
     try {
-      await complete(model, { messages }, { signal, onText });
+      await completeModel(model, { messages }, { signal, onText });
     } catch (error) {
       if (!signal.aborted) throw error;
     }
