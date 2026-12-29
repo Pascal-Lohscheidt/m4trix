@@ -4,9 +4,9 @@ description: "How to move an app from @m4trix/core 0.18 to the release after it:
 sidebarTitle: "Migration From 0.18"
 ---
 
-The release after 0.18 moves `@m4trix/core` to Effect 4 and gives it a new API: an event, an agent and an answer are a typed line each, and your code needs no `Effect` any more. The old names are gone. There are no aliases, so the compiler finds nearly everything that you have to change. [What Is New](whats-new.md) says what you get for it.
+The release after 0.18 moves `@m4trix/core` to Effect 4 and gives it a new API. The old names are gone, so the compiler finds nearly everything that you have to change. [What Is New](whats-new.md) says what you get for it.
 
-Go through the steps in this order. After step 5, `tsc` should be quiet. Step 6 is what the compiler cannot find.
+Go through the steps in this order. After step 5, `tsc` should be quiet. **Do not stop there:** step 6 is what the compiler cannot find, and step 7 is a search for old code that still compiles.
 
 <Note>
 
@@ -20,6 +20,7 @@ You can stay on 0.18 as long as you like: `@m4trix/core@0.18` with `effect@3`. B
 npm install @m4trix/core@latest effect@4
 ```
 
+- **If you use `@m4trix/tracing` or `@m4trix/trace-viewer`,** add them to the same command, with `@latest`. Otherwise npm stops with `ERESOLVE`, as the old ones want core 0.18.
 - **TypeScript 5.7 or newer,** with `"moduleResolution": "bundler"` or `"nodenext"`. With the old `"node"`, the types of Effect 4 are not found.
 - **CommonJS needs Node 20.19 or 22.12.** Effect 4 has only ES modules, and older versions cannot `require()` those. With `import`, Node 20 is enough.
 
@@ -48,86 +49,54 @@ Effect 4 writes some schemas differently. Unless the table says so, the JSON in 
 | `S.Record({ key: S.String, value: V })` | `S.Record(S.String, V)` |
 | `S.optional(x)` | the same |
 | `S.optionalWith(x, { exact: true })` | `S.optionalKey(x)` |
-| `S.optionalWith(x, { nullable: true })` | `S.optional(x)` |
+| `S.optionalWith(x, { nullable: true })` | `S.optional(x)`. JSON may still have `null` there, [for `fromJson` and `decode`](#using-a-schema) |
 | `S.optionalWith(x, { default: () => v })` | `x.pipe(S.withDecodingDefaultType(Effect.succeed(v)))`, with `Effect` from `effect`. It holds [for `fromJson` only](#3-events) |
 | `S.DateFromSelf` | `S.Date` |
 | `S.Date` | the same: a `Date` in your code, a string in JSON |
-| `S.NumberFromString` | `S.FiniteFromString`. The old name still exists, but turns `"x"` into `NaN` instead of refusing it |
+| `S.NumberFromString` | `S.NonEmptyString.pipe(S.decodeTo(S.FiniteFromString))`. Without `S.NonEmptyString`, `""` becomes `0`. The old name still exists, but turns `"x"` into `NaN` |
 | `x.annotations({ description })` | `x.annotate({ description })` |
 | `S.parseJson(x)` | `S.fromJsonString(x)` |
 | `S.instanceOf(X)` | `S.instanceOf(X, { identifier: 'X' })` |
 | `S.extend(A, B)` | `S.Struct({ ...A.fields, ...B.fields })` |
 
-`S.Struct`, `S.String`, `S.Number`, `S.Boolean`, `S.Int`, `S.Array`, `S.NullOr`, `S.Unknown`, `S.TaggedStruct`, `S.Class` and `S.brand` have not changed.
+`S.Struct`, `S.String`, `S.Boolean`, `S.Int`, `S.Array`, `S.NullOr`, `S.Unknown`, `S.TaggedStruct`, `S.Class` and `S.brand` have not changed. `S.Number` has, [a little](#what-you-publish-is-checked). What you do not find here is in [Rare schemas](#rare-schemas).
 
 ### Checks
 
 | Before | After |
 | --- | --- |
 | `x.pipe(S.minLength(1))`, `S.maxLength(5)`, `S.minItems(1)`, `S.maxItems(5)` | `x.check(S.isMinLength(1))`, `S.isMaxLength(5)` |
+| `S.nonEmptyString()` | `S.isMinLength(1)` |
+| `S.int()` | `S.isInt()` |
+| `S.greaterThan(n)`, `S.lessThan(n)` | `S.isGreaterThan(n)`, `S.isLessThan(n)` |
+| `S.greaterThanOrEqualTo(n)`, `S.lessThanOrEqualTo(n)` | `S.isGreaterThanOrEqualTo(n)`, `S.isLessThanOrEqualTo(n)` |
+| `S.positive()`, `S.nonNegative()` | `S.isGreaterThan(0)`, `S.isGreaterThanOrEqualTo(0)` |
 | `x.pipe(S.pattern(/^x/))` | `x.check(S.isPattern(/^x/))` |
 | `x.pipe(S.between(1, 5))` | `x.check(S.isBetween({ minimum: 1, maximum: 5 }))` |
-| `x.pipe(S.positive())` | `x.check(S.isGreaterThan(0))` |
 | `x.pipe(S.filter((v) => ok(v) \|\| 'message'))` | `x.check(S.makeFilter((v) => ok(v) \|\| 'message'))` |
-| `S.UUID` | `S.String.check(S.isUUID())` |
+| `S.UUID` | `S.String.check(S.isUUID())`. It refuses an id without a valid version, such as `11111111-1111-1111-1111-111111111111`. If you have such ids, use `S.isPattern` |
 
 Several at once: `S.String.check(S.isMinLength(1), S.isMaxLength(5))`.
 
-### Less often used
-
-| Before | After |
-| --- | --- |
-| `S.Enums(E)` | `S.Enum(E)` |
-| `S.Object` | `S.ObjectKeyword` |
-| `S.Tuple([A], B)` | `S.TupleWithRest(S.Tuple([A]), [B])` |
-| `S.Tuple(A, S.optionalElement(B))` | `S.Tuple([A, S.optionalKey(B)])` |
-| `S.Struct({ a: A }, { key: S.String, value: V })` | `S.StructWithRest(S.Struct({ a: A }), [S.Record(S.String, V)])` |
-| `S.optionalWith(x, { as: 'Option' })` | `S.OptionFromOptional(x)` |
-| `S.propertySignature(x).pipe(S.fromKey('N'))` as field `n` | `S.Struct({ n: x }).pipe(S.encodeKeys({ n: 'N' }))` |
-| `A.pipe(S.pick('a'))`, `A.pipe(S.omit('a'))` | `A.mapFields(Struct.pick(['a']))`, `A.mapFields(Struct.omit(['a']))`, with `Struct` from `effect` |
-| `S.partial(A)` | `A.mapFields(Struct.map(S.optional))` |
-| `S.Map({ key: K, value: V })`, `S.Set(x)` | `S.ReadonlyMap(K, V)`, `S.ReadonlySet(x)` |
-| `S.HashMap({ key: K, value: V })` | `S.HashMap(K, V)` |
-| `S.TemplateLiteral('id-', S.Number)` | `S.TemplateLiteral(['id-', S.Number])` |
-| `S.parseJson()` | `S.fromJsonString(S.Unknown)` |
-| `S.Redacted(x)` | `S.RedactedFromValue(x)` |
-| `S.BooleanFromString` | gone: see [transformations](#transformations) |
-| `S.Either({ left: L, right: R })` | `S.Result(R, L)`. **The JSON changes,** as it does for `S.Duration` and `S.Uint8Array`: [see below](#json-that-looks-different) |
-| `const Tree: S.Schema<Tree> = …` for a recursive schema | `const Tree: S.Codec<Tree> = …` |
-| the annotation `jsonSchema` on a tool's input | is ignored, **without an error**. Use `S.String.check(S.makeFilter(() => true, { toJsonSchema: () => ({ format: 'color' }) }))` |
-
-### Transformations
-
-`S.transform(From, To, { decode, encode })` becomes `S.decodeTo`:
-
-```ts
-import { SchemaTransformation } from 'effect';
-
-const BooleanFromString = S.Literals(['true', 'false']).pipe(
-  S.decodeTo(
-    S.Boolean,
-    SchemaTransformation.transform({
-      decode: (text) => text === 'true',
-      encode: (value) => (value ? 'true' : 'false'),
-    }),
-  ),
-);
-```
-
-In place of `S.transformOrFail`, the `decode` of `S.decodeTo` is a `SchemaGetter.transformEffect` that may fail with a `SchemaIssue`. See the [Effect docs](https://effect.website/docs).
-
 ### Using a schema
 
+**The compiler does not find the first two rows.** Search for them:
+
 | Before | After |
 | --- | --- |
-| `S.decodeUnknownSync`, `S.decodeUnknownPromise`, `S.is`, `S.encodeSync` | the same |
+| `S.decodeUnknownSync(X)(json)`, `S.decodeUnknownPromise(X)(json)` | `S.decodeUnknownSync(S.toCodecJson(X))(json)`. For a stored event: `Event.decode(event)` |
+| `S.encodeSync(X)(value)`, to get JSON | `S.encodeSync(S.toCodecJson(X))(value)` |
+| `S.is` | the same |
 | `S.decodeUnknown` | `S.decodeUnknownEffect` |
 | `S.decodeUnknownEither`, `Either.isRight` | `S.decodeUnknownResult`, `Result.isSuccess` |
+| `S.validateSync(X)`, `S.typeSchema(X)` | `S.decodeUnknownSync(S.toType(X))`, `S.toType(X)` |
+| `S.compose(A, B)` | `A.pipe(S.decodeTo(B))` |
 | `ParseResult.ParseError` | `S.SchemaError` (`_tag: 'SchemaError'`) |
 | the types `S.Schema.Any`, `S.Schema<A, I>` | `S.Constraint`, `S.Codec<A, I>` |
 | the type `Duration.DurationInput` | `Duration.Input` |
 
-`S.encodeSync(X)(value)` leaves a `Date` as it is. For JSON, write `S.encodeSync(S.toCodecJson(X))(value)`.
+- **Without `S.toCodecJson`,** a schema takes and gives values as they are in your code: a `Date`, a `Set`, a `Duration`. It refuses their JSON, and `null` for an optional field. For texts, numbers and lists of them there is no difference.
+- **A `Duration` that 0.18 stored** is read by `Event.fromJson` and `Event.decode`, and not by `S.toCodecJson`.
 
 ## 3. Events
 
@@ -232,24 +201,16 @@ const thinking = Skill.of()
     return `solved: ${input.problem}`;
   });
 
-for await (const chunk of thinking.invokeStream({ problem })) {
-  if (Done.is(chunk)) result = chunk.done;
-  else show(chunk);
-}
-
 // After
 async function* thinking(problem: string): AsyncGenerator<string, string> {
   for (const word of ['let', 'me', 'see']) yield word;
   return `solved: ${problem}`;
 }
-
-const steps = thinking(problem);
-let step = await steps.next();
-for (; !step.done; step = await steps.next()) show(step.value);
-result = step.value;
 ```
 
-(Not to be confused with [`skills`](../guides/tool-sources.md#skills), which is new: instructions that a model loads when it needs them.)
+- **Its input and its layers** become arguments of the function.
+- **To read it,** call `next()`: each `value` is a chunk, and the one with `done: true` is the result. `for await` gives you the chunks only.
+- **[`skills`](../guides/tool-sources.md#skills)** are something else, and new: instructions that a model loads when it needs them.
 
 ## 5. Networks
 
@@ -275,14 +236,16 @@ Otherwise `network.expose(registerSSEStream({ … }))` and `ExpressEndpoint` sta
 // Before
 const scope = Effect.runSync(Scope.make());
 const plane = Effect.runSync(network.run({ layers }).pipe(Scope.extend(scope)));
-const api = network.expose(registerSSEStream({ plane, layers, triggerEvents: [Question] }));
+const api = network.expose(registerSSEStream({ plane, layers, channel: 'client' }));
 const stop = () => Effect.runPromise(Scope.close(scope, Exit.void));
 
 // After
 const app = await network.start({ layers });
-const api = app.expose(registerSSEStream({ triggerEvents: [Question] }));
+const api = app.expose(registerSSEStream({ channel: 'client' }));
 const stop = () => app.stop({ drain: '30 seconds' });
 ```
+
+**Leave out `triggerEvents` if you had a `plane` and no `onRequest`.** Such a stream only watched the runs that your code had started, and ignored `triggerEvents`. With `triggerEvents`, each request starts a run now.
 
 Starting a run and waiting for its answer:
 
@@ -301,17 +264,17 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 | --- | --- |
 | `plane.publish(main, …)` to start a run | `const run = await app.start(Question.make({ text }), { runId, contextId, principal })` |
 | `plane.awaitRunEnd(runId)` | `await run.outcome()` |
-| `plane.subscribe(channel)`, to follow a run | `for await (const event of run.events())` |
-| `plane.publishAndAwait(channels, event, match, { timeout })` | `await app.run(Question.make({ text }), { until: Answer, contextId })` outside of the network, [`ask`](#waiting-for-a-reply) in an agent |
+| `plane.subscribe(channel)`, to follow a run | `for await (const event of run.events([Answer]))`. Without a list you get the events of all channels, with the first and the last one |
+| `plane.publishAndAwait(channels, event, match, { timeout })` | `await app.run(Question.make({ text }), { until: Answer, contextId })` outside of the network, [`ask`](#waiting-for-a-reply) in an agent. For the `timeout`, set `maxDuration`. When no agent listens, it rejects at once with a `NoListenerError` |
 | `plane.history(scope)` in a route | `app.history({ contextId, principal })` |
-| `plane.publish(…)` of a reply that an agent waits for | `await app.reply(request.meta, Reply.make(…), { principal })` |
+| `plane.publish(…)` of a reply that an agent waits for | `await app.reply(request.meta, Reply.make(…), { principal })`. The handle of `app.expose()` has the same `reply`. Its `publish(event, { target: 'channel', meta })` still works, with `runId`, `contextId` and `correlationId` of the request in `meta`, but not with its `eventId` |
 | `network.run()` in an Effect program | `network.startScoped()`. It gives the app, whose plane is `app.plane` |
 | `network.run({ capacity })` | `network.start({ mailboxCapacity })` |
 | the type `NetworkRunOptions` | `NetworkStartOptions` |
 
 `plane` itself is still there as `app.plane`, for what `app` does not offer.
 
-**The getters of a network that returned its options are gone,** such as `getRunLimits()`, `getTransport()` and `getLogger()`: keep the options that you passed. Those for its [agents and channels](../api-reference/agent-network.md#reading-a-network) are still there.
+**The getters of a network that returned its options are gone,** such as `getRunLimits()`, `getLogger()` and `getTracingLayer()`: keep the options that you passed. `start()` applies the `tracingLayer` by itself. The getters for [agents and channels](../api-reference/agent-network.md#reading-a-network) are still there.
 
 ### Pages of a history
 
@@ -339,14 +302,14 @@ A page says where the older and where the newer events are. Each goes into the o
 
 ### Stores of your own
 
-- **`readContext` and `readLatest`** return `before` in place of `cursor` and `after` in place of `head`: `{ events, before, after }` for a page, `{ event, after }` for the latest event. What you have stored stays as it is.
+- **`readContext` and `readLatest`** return `before` in place of `cursor` and `after` in place of `head`: `{ events, before, after }` for a page, `{ event, after }` for the latest event. What you have stored stays as it is. **The compiler may not find this,** for example in `{ events, ...(last && { head }) }`. So search your store for `cursor` and `head`. A page with events and without `after` makes the read fail.
 - **`append` stores an event once** for each `meta.eventId`. If the conversation already has an event with this id, resolve without storing it. In SQL that is a unique index and `ON CONFLICT DO NOTHING`.
 - **`append` has a third parameter,** `guard`. A store that wraps another one passes it on: `append: (key, event, guard) => inner.append(key, event, guard)`.
 - **`runs` of a store** gets the first and the last event of every run, in place of `append`. The store in memory has it now. If you wrap that one and pass everything on, wrap [`runs.open` and `runs.close`](../api-reference/stores.md#a-record-of-runs) too, or leave out `runs`.
 - **The network waits 10 seconds for each answer** of a store. It tries three times to store an event, then the run fails. Before, it waited for ever. For a slower store, set [`storeTimeout`](../api-reference/stores.md#when-the-store-is-slow).
 - **`deleteContext`,** if your store has it, also deletes each conversation whose id begins with `childContextPrefix(contextId)`. They belong to runs that an agent began with `run` or `start`, which are new.
 
-Run [`runStoreContract`](../api-reference/agent-network.md#event-history-and-stores) to check yours. For Postgres there is one [ready to use](../guides/postgres-store.md).
+Run [`runStoreContract`](../api-reference/stores.md#writing-a-store-adapter) before you start the app with your store for the first time. For Postgres there is one [ready to use](../guides/postgres-store.md).
 
 ### Tests
 
@@ -367,8 +330,10 @@ Run [`runStoreContract`](../api-reference/agent-network.md#event-history-and-sto
 | `ToolIssue` | `ValidationIssue` |
 | `EnvelopeLike` | `Envelope` |
 | `RunTimeoutError.timeoutMillis` | `RunTimeoutError.timeoutMs` |
+| `RunLimits` | `RunTimeouts` |
+| `plane.superviseRun` | gone: every run is supervised |
 
-About forty exports that no app needs are gone as well: the constants `DEFAULT_…`, whose values are in the tables of the options, `consoleTracer` and `consoleTracerLayer` (`consoleTracing: true` does it), and types that only the messages of the compiler show, such as `UniqueFolds`. `ConfiguredChannel`, `AgentToolCollection` and `AgentNetworkBuilder` are types now: nobody has to call their constructors.
+Some exports that no app needs are gone: the constants `DEFAULT_…`, `consoleTracer` and `consoleTracerLayer` (`consoleTracing: true` does it), and types such as `UniqueFolds`. `ConfiguredChannel`, `AgentToolCollection` and `AgentNetworkBuilder` are types now.
 
 ## 6. What behaves differently
 
@@ -377,64 +342,67 @@ The compiler does not find these. Go through the list once.
 ### Runs
 
 - **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'`, `'interrupt'` and `'steer'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
-- **A run that waits says so.** The first event of its stream is `m4trix:run.queued` then. Clients should skip events that they do not know. `isRunLifecycleEnvelope` is true for it, so add a case where your code goes through all of these. When 100 runs wait in a conversation, the next one is refused, a request with a 409.
-- **`plane.publish` with an event that begins a run** resolves when that run has its turn. Before, it resolved as soon as the event was stored. A webhook that waits for it may get a timeout: start the run with `app.start`, which does not wait for the turn.
+- **A run that waits says so:** the first event of its stream is `m4trix:run.queued`. Clients have to skip events that they do not know. When 100 runs wait in a conversation, the next one is refused, a request with a 409.
+- **`plane.publish` with an event that begins a run** resolves when that run has its turn, not when the event is stored. A webhook should not wait for that: start the run with `app.start`.
 - **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
-- **A run without an end of its own is complete when nothing is left to do.** Before, it failed 60 seconds later. It ends with `m4trix:run.completed` and the reason `settled`. If your network waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
+- **A run without an end of its own is complete when nothing is left to do,** with the reason `settled`. Before, it failed 60 seconds later. If it waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
 - **What an agent does after its logic has returned does not count.** What it emits once the run is complete is dropped, with a warning. `await` it in the logic.
-- **Runs have timeouts, also without HTTP.** A run that waits for its last event (`endsOn`, `until`) fails after 60 seconds in which nothing is left to do, and every run after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
-- **Runs that you publish to a plane** have these timeouts too, and the limits of the network. Tracers see them begin and end.
-- **`plane.superviseRun` is gone.** Every run is supervised. The type `RunLimits` is now `RunTimeouts`.
-- **An agent that fails while another one waits for its reply** no longer ends the run. The `ask` rejects with an [`AskFailedError`](../guides/error-handling-observability.md#when-another-agent-asked), and the run only fails when the agent that asked does not catch it.
-- **What an agent emits after a stop counts.** When a run is cancelled, its agents have up to 5 seconds, and what they emit until they return is stored and sent. Before, it was dropped. So check `signal.aborted` before an `emit` that should not happen then. See [Finish after a stop](../guides/error-handling-observability.md#finish-after-a-stop).
-- **An answer that goes over `maxTokens` or `maxCostUsd` counts,** when it ends the run and is emitted right after `reportUsage`. Before, the run failed, and the answer that was paid for was lost.
+- **Runs have timeouts, also without HTTP,** and those that you publish to a plane. A run that waits for its last event (`endsOn`, `until`) fails after 60 seconds in which nothing is left to do, and every run after 10 minutes in all. Set `idleTimeout` and `maxDuration` in `network.start()` or for one run; `Infinity` means none.
+- **Tracers see runs that you publish to a plane,** and the limits of the network hold for them.
+- **An agent that fails while another one waits for its reply** no longer ends the run. The `ask` rejects with an [`AskFailedError`](../guides/error-handling-observability.md#when-another-agent-asked), and the run only fails when the agent that asked does not catch it. The history gets an `m4trix:agent.error` as well.
+- **What an agent emits after a stop counts,** for up to 5 seconds. Before, it was dropped. So check `signal.aborted` before an `emit` that should not happen then: [Finish after a stop](../guides/error-handling-observability.md#finish-after-a-stop).
+- **An answer that goes over `maxTokens` or `maxCostUsd` counts,** when it ends the run and is emitted right after `reportUsage`. Before, the run failed.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
-- **`m4trix:run.cancelled` has five more reasons:** `requested` for a stop button, `shutdown` when the network stops, `interrupted` when another run took its place, `deleted` when its conversation was deleted, and `parent-ended` for a child run whose parent is over.
-- **`m4trix:run.failed` has one more `kind`:** `abandoned`, when the server of a run is gone and no other one goes on with it.
+- **`m4trix:run.cancelled` has five more reasons,** `requested`, `shutdown`, `interrupted`, `deleted` and `parent-ended`, and `m4trix:run.failed` has the new kind `abandoned`: [Run lifecycle](../api-reference/io-adapters.md#run-lifecycle).
 
 ### Requests and streams
 
-- **A page on another origin** gets a 403 for each `GET`, so for `EventSource` too, and for a `POST` that is not declared as JSON. Another port is another origin, also on `localhost`. A link to a route that starts runs, or its address typed into the browser, gets a 403 as well, whichever page it is on. Send JSON with a `POST`, as [`followRun`](../guides/streaming.md#read-it-with-followrun) does, and let that origin in, or use a proxy while you develop: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
-- **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required.
+- **A page on another origin** gets a 403 for each `GET`, so for `EventSource` too, and for a `POST` that is not declared as JSON. Another port is another origin, also on `localhost`. A link to a route that starts runs gets one too, whichever page it is on. Send JSON with a `POST`, as [`followRun`](../guides/streaming.md#read-it-with-followrun) does, and let that origin in, or use a proxy while you develop: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).
+- **A `POST` without `content-type: application/json`** gets a 400 that says so, also when no field of the event is required. With an `onRequest` it is not refused, and the `payload` is `{}`.
 - **A request with `Accept: application/json`** and no other type gets no stream any more, but a [202](../api-reference/io-adapters.md#start-without-a-stream), and from `network.expose` a 406. Clients that read the stream send `Accept: text/event-stream`, or leave the header out.
 - **A request may have 10 MB.** A larger one gets a 413. For more, set [`maxBodyBytes`](../api-reference/io-adapters.md#registerssestream-options) in `registerSSEStream`.
 - **A run id is used once.** A request with the `runId` of another run gets a 409, whoever that belongs to. Before, it was a 403 for a run of somebody else.
 - **Ids have 1 to 255 characters.** A request with another `runId` or `contextId` gets a 400, and `app.start` rejects. So check those that your clients make up.
-- **A run begins with one event.** When `onRequest` calls `emitStartEvent` twice with the same `runId`, or without one, the second call throws. Before, both events went into one run. Put the second one in with `publish` of the handle, or give it a `runId` of its own.
+- **A run begins with one event.** A second `emitStartEvent` in one `onRequest` throws, unless it has a `runId` of its own. Before, both events went into one run. Put the second one in with `publish` of the handle.
 - **`requestToContextId` and `requestToRunId`** can return `null` or `undefined` when a request names none. Do not make up an id there any more, or a request that `followRun` [sends again](../api-reference/io-adapters.md#send-a-request-again) begins a second run.
 - **An `onRequest` that begins no run answers 204.** Before, the response stayed open. `emitStartEvent` throws once `onRequest` has returned: return the promise of what it waits for.
-- **Streams have more comments,** lines that begin with a colon: `: open` comes first, and `: ping` every 8 seconds, not every 15. `EventSource` skips them. Code of your own that reads a stream has to do that too.
+- **Streams have more comments,** lines that begin with a colon: `: open` comes first, and `: ping` every 8 seconds. Code of your own that reads a stream has to skip them.
 
 ### What you publish is checked
 
+- **`S.Number` takes `"NaN"` and `"Infinity"`** from a request, and an agent may emit `NaN`. 0.18 refused both. Take `S.Finite` or `S.Int` where that matters.
 - **A payload that does not match its schema is refused** wherever server code publishes: `emit`, `ask`, `app.*`, `plane.publish`, a proxy's `publish`. Before, `plane.publish` passed it on.
 - **`publish` on the handle of `network.expose()`** works without a started network, for a run that is going on. Otherwise it resolves with `false`. Before, it threw.
 - **`app.reply` only answers.** It resolves with `false`, and publishes nothing, when no `ask` waits for the event. To put any other event into a run, use `publish` of the handle or `app.plane.publish`.
-- **An event is a copy.** An agent gets a payload that is equal to the one another agent emitted, but not the same object. What you change in yours after `emit` changes nothing, except in fields of `S.Unknown`.
+- **An event is a copy.** What you change in a payload after `emit` changes nothing for other agents, except in fields of `S.Unknown`.
 - **`null` for an optional field** in a request, a tool call or a stored event means that it is not there.
 
 ### Messages and errors
 
-- **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. The `name` and the `kind` are the same as before. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`; better, let only the errors through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
-- **The `logger` gets the errors that no code of yours gets:** that of a run which a request or a `publish` began, that of one which `app.start` or `start` began when nobody asks for its `outcome()`, and that of an agent the run goes on without. `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is. See [Failures that are logged](../guides/observability.md#failures-that-are-logged).
+- **Clients no longer get the message of an error that an agent threw,** but `Something went wrong on the server`. For the old behaviour, pass `errorMessage: ({ message }) => message` to `registerSSEStream`. It is better to let only those through that are [meant for the user](../guides/error-handling-observability.md#what-the-client-sees).
+- **The `logger` gets the errors that no code of yours gets,** such as that of a run which a request began: [Failures that are logged](../guides/observability.md#failures-that-are-logged). `error` has a third argument for them, with `runId`, `contextId`, `agentId` and `kind`. A logger that you wrote works as it is.
 - **The texts of validation errors are different:** `Missing key` instead of `is missing`. Compare `path`, not `message`.
-- **A model reads the plain message of a tool that threw:** `database is down`, without `Tool "find_user" failed:` before it.
+- **A model reads the plain message of a tool that threw:** `database is down`, without `Tool "find_user" failed:` before it. That is so for a loop agent and for `executeForModel`. What `execute` throws, for example in a tool that you make for LangChain, still begins with it.
 - **Errors come as they were thrown,** also those of `onRequest`, so `instanceof` works. Before, they were wrapped into a `FiberFailure` or an `UnknownException`.
 - **The id of an agent** in errors, traces and metrics is its name, not `agent-<uuid>`. Dashboards may need a new filter.
+- **Each event of an agent has `meta.agentId`,** in the store and for clients.
+- **The `toolCallId` of a tool that your own agent calls** is no UUID any more, but `<eventId>:<agent>:<tool>:<hash>:<n>`. It is longer and has colons, so look at columns and patterns that keep it.
 - **A negative duration** is an error when the network is set up. Use `0`. So is `NaN`, also as the `timeout` of an `ask`.
 
 ### JSON that looks different
 
-Three schemas have a new form, in the store and on streams:
+Five schemas have a new form, in the store and on streams:
 
 | Schema | Before | After |
 | --- | --- | --- |
 | `S.Duration` | `{ "_tag": "Millis", "millis": 5 }` | `{ "_tag": "Millis", "value": 5 }` |
 | `S.Uint8Array` | `[1, 2, 3]` | `"AQID"` (base64) |
 | `S.Either`, now `S.Result` | `{ "_tag": "Right", "right": … }` | `{ "_tag": "Success", "success": … }` |
+| `S.Symbol` | `"x"` | `"Symbol(x)"` |
+| `S.Cause` | `{ "_tag": "Fail", "error": … }` | `[{ "_tag": "Fail", "error": … }]` |
 
-Events that 0.18 stored are read as before. But 0.18 cannot read the new ones: if you use one of these schemas, do not let both versions work on one store. Clients that read these fields by hand need the new form.
+Events that 0.18 stored are read as before, **but not those with `S.Symbol` or `S.Cause`.** And 0.18 cannot read the new ones: if you use one of these schemas, do not let both versions work on one store. Clients that read these fields by hand need the new form.
 
 ### If you still use Effect yourself
 
@@ -445,17 +413,77 @@ Events that 0.18 stored are read as before. But 0.18 cannot read the new ones: i
 ## 7. Check that nothing is left
 
 ```bash
-grep -rnE "core/matrix|AgentFactory|NextEndpoint|emitAndAwait|registerAggregator|PublishAndAwaitTimeoutError|EventAggregatorInstance|Skill\.of|Done\.is|makeEffect|makeBoundEffect|decodePayload|network\.run\(|mapToEmit|getListensToEvents|getReplyEvents|getTransientEvents|publishAndAwait|registerCustomProxy|roxy\.custom\(|ProxyConsumer\.sse|PublishInboundOptions|timeoutMillis|DateFromSelf|optionalWith|NumberFromString|\.annotations\(|jsonSchema:" src
+grep -rnE "core/matrix|AgentFactory|NextEndpoint|emitAndAwait|registerAggregator|PublishAndAwaitTimeoutError|EventAggregatorInstance|Skill\.of|Done\.is|makeEffect|makeBoundEffect|decodePayload|network\.run\(|mapToEmit|getListensToEvents|getReplyEvents|getTransientEvents|publishAndAwait|registerCustomProxy|roxy\.custom\(|ProxyConsumer\.sse|PublishInboundOptions|timeoutMillis|DateFromSelf|optionalWith|NumberFromString|\.annotations\(|jsonSchema:|ParseError|error\.timeout\b|\.make\([^)]* as |decodeUnknown(Sync|Promise)\(|encodeSync\(|\bcursor\b|\bhead\b|'agent-" src
 ```
+
+From `.make(` on it also finds code that is right. Look at each place: [JSON in `make`](#3-events), [schemas](#using-a-schema), [stores](#stores-of-your-own), and filters for the [ids of agents](#messages-and-errors).
 
 Then run your tests, and send one request to each route.
 
-## What you can use now
+## Rare schemas
 
-Not needed for the move, but good to know: a [chat with tools](../guides/loop-agent.md) in a few lines, [models](../guides/models.md) with retries, a [Postgres store](../guides/postgres-store.md), [tools of MCP servers](../guides/tool-sources.md), a [stop button](../guides/streaming.md#stop-button), [one stream for all open tabs of a chat](../guides/streaming.md#one-stream-for-a-whole-chat).
+| Before | After |
+| --- | --- |
+| `S.Enums(E)` | `S.Enum(E)` |
+| `S.Object` | `S.ObjectKeyword` |
+| `S.Tuple([A], B)` | `S.TupleWithRest(S.Tuple([A]), [B])` |
+| `S.Tuple(A, S.optionalElement(B))` | `S.Tuple([A, S.optionalKey(B)])` |
+| `S.Struct({ a: A }, { key: S.String, value: V })` | `S.StructWithRest(S.Struct({ a: A }), [S.Record(S.String, V)])` |
+| `S.optionalWith(x, { as: 'Option' })` | `S.OptionFromOptional(x)` |
+| `S.propertySignature(x).pipe(S.fromKey('N'))` as field `n` | `S.Struct({ n: x }).pipe(S.encodeKeys({ n: 'N' }))` |
+| `A.pipe(S.pick('a'))`, `A.pipe(S.omit('a'))` | `A.mapFields(Struct.pick(['a']))`, `A.mapFields(Struct.omit(['a']))`, with `Struct` from `effect` |
+| `S.partial(A)` | `A.mapFields(Struct.map(S.optional))` |
+| `S.Map({ key: K, value: V })`, `S.Set(x)` | `S.ReadonlyMap(K, V)`, `S.ReadonlySet(x)` |
+| `S.HashMap({ key: K, value: V })` | `S.HashMap(K, V)` |
+| `S.TemplateLiteral('id-', S.Number)` | `S.TemplateLiteral(['id-', S.Number])` |
+| `S.parseJson()` | `S.fromJsonString(S.Unknown)` |
+| `S.Redacted(x)` | `S.RedactedFromValue(x)`. In an event, `S.Redacted(x)` works as before |
+| `S.BooleanFromString` | gone: see [transformations](#transformations) |
+| `S.Either({ left: L, right: R })` | `S.Result(R, L)`. **The JSON changes,** as it does for [four others](#json-that-looks-different) |
+| `const Tree: S.Schema<Tree> = …` for a recursive schema | `const Tree: S.Codec<Tree> = …` |
+| the annotation `jsonSchema` on a tool's input | is ignored, **without an error**. Use `S.String.check(S.makeFilter(() => true, { toJsonSchema: () => ({ format: 'color' }) }))` |
+
+### Transformations
+
+`S.transform(From, To, { decode, encode })` becomes `S.decodeTo`:
+
+```ts
+import { SchemaTransformation } from 'effect';
+
+const BooleanFromString = S.Literals(['true', 'false']).pipe(
+  S.decodeTo(
+    S.Boolean,
+    SchemaTransformation.transform({
+      decode: (text) => text === 'true',
+      encode: (value) => (value ? 'true' : 'false'),
+    }),
+  ),
+);
+```
+
+For `S.transformOrFail`, take `transformEffect`:
+
+```ts
+import { Effect, SchemaIssue, SchemaTransformation } from 'effect';
+
+const Cents = S.String.pipe(
+  S.decodeTo(
+    S.Int,
+    SchemaTransformation.transformEffect({
+      decode: (text, options) => {
+        const cents = Math.round(Number(text) * 100);
+        return Number.isNaN(cents)
+          ? Effect.fail(new SchemaIssue.InvalidValue({ message: 'not an amount' }, text, options))
+          : Effect.succeed(cents);
+      },
+      encode: (cents) => Effect.succeed((cents / 100).toFixed(2)),
+    }),
+  ),
+);
+```
 
 ## Other packages
 
 `@m4trix/evals` and `@m4trix/tracing` have version numbers and changelogs of their own: see [Changelog](/project/changelog).
 
-**The trace viewer** only answers requests for `localhost`, `127.0.0.1`, `[::1]` and its own `host`, so that no web page can read your traces. If you start it with `host: '0.0.0.0'` and open it under another name, add that name: `startTraceViewerServer({ …, host: '0.0.0.0', allowedHostnames: ['devbox.local'] })`. See [CLI and Viewer](../tracing/cli-and-viewer.md).
+**The trace viewer** only answers requests for `localhost`, `127.0.0.1`, `[::1]` and its own `host`. If you open it under another name, pass that in `allowedHostnames`: [CLI and Viewer](../tracing/cli-and-viewer.md).
