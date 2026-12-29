@@ -1,13 +1,8 @@
 // @vitest-environment node
-import postgres from 'postgres';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killScripts, type Script, startScript } from '../../script.spec-helper.js';
 import { randomFrom } from './random.spec-helper.js';
-import type { AgentNetworkStore } from './stores/agent-network-store.js';
-import { unique } from './stores/contract-fixtures.js';
-import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import { createPostgresStore } from './stores/postgres-store.js';
-import { serveStore } from './stores/remote-store.spec-helper.js';
+import { storesOfProcesses } from './stores/processes.spec-helper.js';
 
 /**
  * Real processes that are killed in the middle of a run, one after the other: the last one brings it
@@ -15,7 +10,6 @@ import { serveStore } from './stores/remote-store.spec-helper.js';
  */
 
 const STEPS = 40;
-const url = process.env.TEST_POSTGRES_URL;
 
 /**
  * Counts to `STEPS`, one event at a time. On its way it pays, asks, and begins runs. `connect`: the
@@ -23,10 +17,8 @@ const url = process.env.TEST_POSTGRES_URL;
  */
 const counting = (connect: string, begins: boolean) => `
   import { Schema as S } from 'effect';
-  import postgres from 'postgres';
   import { Agent, AgentNetwork, AgentNetworkEvent } from './index.js';
-  import { createPostgresStore } from './matrix/agent-network/stores/postgres-store.js';
-  import { connectStore } from './matrix/agent-network/stores/remote-store.spec-helper.js';
+  ${connect}
 
   const N = S.Struct({ n: S.Number });
   const [Step, Counted, Question, Answer, Side, Sided] =
@@ -54,7 +46,6 @@ const counting = (connect: string, begins: boolean) => `
       await pause();
       emit(to.make(triggerEvent.payload));
     });
-  ${connect}
   const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
     for (const agent of [counter, replying('helper', Question, Answer), replying('aside', Side, Sided)])
       registerAgent(agent).subscribe(mainChannel).publishTo(mainChannel);
@@ -72,52 +63,9 @@ const counting = (connect: string, begins: boolean) => `
 
 const KEY = { namespace: 'principal:ada', contextId: 'chat' };
 
-type Shared = {
-  readonly store: AgentNetworkStore;
-  readonly connect: string;
-  readonly close: () => Promise<void>;
-};
-const kinds: ReadonlyArray<readonly [string, () => Promise<Shared>]> = [
-  [
-    'in the memory of another process',
-    async () => {
-      const store = createInMemoryNetworkStore({ durable: true });
-      if (!store.runs) throw new Error('the in-memory store has a ledger');
-      const { port, close } = await serveStore({ ...store, runs: store.runs });
-      return { store, connect: `const store = connectStore(${port});`, close };
-    },
-  ],
-  ...(url
-    ? [
-        [
-          'on Postgres',
-          async (): Promise<Shared> => {
-            const schema = unique('killed').replace(/-/g, '_');
-            const sql = postgres(url, { max: 3, onnotice: () => {} });
-            const store = createPostgresStore({
-              schema,
-              query: async (text, params) => ({ rows: await sql.unsafe(text, params as never[]) }),
-            });
-            await store.setup();
-            const connect = `
-              const sql = postgres(${JSON.stringify(url)}, { max: 5, onnotice: () => {} });
-              const store = createPostgresStore({
-                schema: '${schema}',
-                query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
-              });
-            `;
-            const close = async (): Promise<void> => {
-              await sql.unsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-              await sql.end();
-            };
-            return { store, connect, close };
-          },
-        ] as const,
-      ]
-    : []),
-];
-
-describe.each(kinds)('a run whose processes are killed, with a store %s', (_, share) => {
+describe.each(
+  storesOfProcesses,
+)('a run whose processes are killed, with a store %s', (_, share) => {
   const closing: Array<() => Promise<void>> = [];
   afterEach(async () => {
     killScripts();

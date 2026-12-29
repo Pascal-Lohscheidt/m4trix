@@ -40,6 +40,7 @@ import { foldReadReporter } from './run-metrics.js';
 import type { RunRecord } from './run-records.js';
 import { createNames } from './step-names.js';
 import { LONG_WAIT } from './stuck-wait.js';
+import { isSureOf } from './sure-of-run.js';
 
 type InvocationResult =
   | { readonly _tag: 'returned' }
@@ -272,6 +273,9 @@ export function handleEntry(
       agentId,
       eventId,
       find: (id) => resumed?.work.notes.once.get(id),
+      mayBegin: async () => {
+        if (!(await isSureOf(run))) await tooLate();
+      },
       keep: async (id, note) => {
         // What an agent does after its run was cancelled, to leave all in order, is of no use later.
         if (!isNoted || run.outcome) return note;

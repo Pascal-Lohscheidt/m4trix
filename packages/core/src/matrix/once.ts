@@ -36,6 +36,8 @@ export type OnceControls = {
  *   turn a `Date` into text, and return the fields that you need instead of an instance of a class.
  *   Nothing (`undefined`) is fine.
  * - When `fn` throws, this rejects with that error and stores nothing. The key is free again.
+ * - A process that was silent for longer than its `lease` may have lost the run. Then `fn` does not run
+ *   before the store has answered that the run is still this one's. If it is not, this rejects.
  * - When you rename a key, runs that are under way take the step again. The same goes for the events
  *   and the agent names around it.
  * - What `fn` reports with `reportUsage` is not counted again after a crash. Return the usage, and
@@ -66,13 +68,15 @@ export function createOnce(of: {
   readonly eventId: string;
   /** What a process before this one has stored for the step with that id. */
   readonly find?: (id: string) => OnceNote | undefined;
+  /** Resolves once a function may run. When it must not, it rejects, or never settles. */
+  readonly mayBegin?: () => Promise<void>;
   /**
    * Stores it, and resolves with what is stored for the step then: that of another process, if one
    * was faster.
    */
   readonly keep?: (id: string, note: OnceNote) => Promise<OnceNote>;
 }): Once {
-  const { runId, agentId, eventId, find, keep = async (_id, note) => note } = of;
+  const { runId, agentId, eventId, find, mayBegin, keep = async (_id, note) => note } = of;
   /** The steps taken here, by their ids: those that work, and those that are under way. */
   const steps = new Map<string, Promise<OnceNote>>();
   return {
@@ -91,6 +95,7 @@ export function createOnce(of: {
             used.add(key);
             const id = await idOf([runId, agentId, eventId, tool?.toolCallId, key]);
             const takeStep = async (): Promise<OnceNote> => {
+              await mayBegin?.();
               const result: unknown = await fn({ idempotencyKey: id, signal });
               const json = plainJsonOf(result);
               if (Result.isFailure(json)) throw new Error(notPlain(key, json.failure));

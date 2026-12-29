@@ -99,10 +99,10 @@ export const bank = Agent.of('bank')
   .listensTo([OrderPlaced])
   .emits([OrderPaid])
   .afterCrash('fail')
-  .logic(async ({ triggerEvent, emit }) => {
+  .logic(async ({ triggerEvent, once, emit }) => {
     const { orderId, amount } = triggerEvent.payload;
     // This bank takes no key, so nobody can tell whether the money is on its way already.
-    const receipt = await transfer({ orderId, amount });
+    const receipt = await once('transfer', () => transfer({ orderId, amount }));
     emit(OrderPaid.make({ orderId, receipt }));
   });
 // #endregion fail

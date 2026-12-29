@@ -4,7 +4,7 @@ import { Agent } from '../agent.js';
 import type { OnceFn } from '../once.js';
 import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
-import { contextId, soon, Token, useFakeProcesses } from './processes.spec-helper.js';
+import { contextId, createDoor, soon, Token, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type Deployment,
   type DieAt,
@@ -197,6 +197,72 @@ describe('a result that cannot be stored', () => {
     expect(goOn).not.toHaveBeenCalled();
     expect(theirs.calls).toEqual(mine.calls);
     expect(await paid(servers)).toEqual([{ receipt: 'receipt 1' }]);
+  });
+});
+
+describe('a process that does not know whether it still has the run', () => {
+  /** An agent that comes to its payment when the process had no answer for longer than its lease. */
+  const cutOff = async (servers: Deployment, own: Bank) => {
+    const door = createDoor();
+    const goOn = vi.fn();
+    const waiting = Agent.of('payer')
+      .listensTo([Go])
+      .emits([Paid])
+      .logic(async ({ once, emit, signal }) => {
+        await door.opened;
+        signal.addEventListener('abort', () => goOn('aborted'));
+        const pay = once('charge', ({ idempotencyKey }) => own.pay(idempotencyKey));
+        const receipt = await pay.catch((error: Error) => {
+          goOn(error.name);
+          throw error;
+        });
+        goOn(receipt);
+        emit(Paid.make({ receipt }));
+      });
+    const server = await servers.start([waiting], { lease: SECOND });
+    const run = await server.app.start(Go.make({}), { contextId, runId: 'r' });
+    await wait(SECOND);
+    server.kill();
+    await wait(2 * SECOND);
+    door.open();
+    await wait(2 * SECOND);
+    return { ...server, run, goOn };
+  };
+
+  it('begins no step until the store has answered', async () => {
+    const servers = deployment();
+    const own = bank();
+    const { goOn, resume, run } = await cutOff(servers, own);
+    expect(own.calls).toEqual([]);
+    resume();
+    expect(await soon(run.outcome())).toMatchObject({ status: 'completed' });
+    expect(goOn.mock.calls[0]).toEqual(['receipt 1']);
+    expect(await paid(servers)).toEqual([{ receipt: 'receipt 1' }]);
+  });
+
+  it('begins none when another one has it by now', async () => {
+    const servers = deployment();
+    const [mine, theirs] = [bank(), bank()];
+    const { goOn, resume } = await cutOff(servers, mine);
+    await servers.start([payer(theirs)]);
+    await untilOver(servers, 'r');
+    resume();
+    await wait(SECOND);
+    expect(mine.calls).toEqual([]);
+    expect(theirs.calls).toHaveLength(1);
+    expect(goOn.mock.calls).toEqual([['aborted'], ['AgentAbortedError']]);
+  });
+
+  it('says so to an agent when the run is cancelled meanwhile', async () => {
+    const servers = deployment();
+    const own = bank();
+    const { app, goOn, resume } = await cutOff(servers, own);
+    app.cancel('r');
+    await wait(SECOND);
+    expect(goOn.mock.calls).toEqual([['aborted'], ['AgentAbortedError']]);
+    expect(own.calls).toEqual([]);
+    resume();
+    await untilOver(servers, 'r');
   });
 });
 

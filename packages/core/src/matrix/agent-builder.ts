@@ -295,7 +295,9 @@ export class AgentBuilder<
    * - `'continue'`: its logic runs again as well, but all that it emits, asks and begins is new. For
    *   logic that reads in a fold how far it had come, and goes on from there. What its tools do is
    *   found again by their `toolCallId`.
-   * - `'fail'`: it never runs twice for an event. The run fails with the kind `abandoned`.
+   * - `'fail'`: it never runs twice for an event. The run fails with the kind `abandoned`. What must not
+   *   happen twice belongs in `ctx.once` here, too: a process that stood still for a while does not
+   *   know yet that it has lost the run.
    */
   afterCrash(mode: AfterCrash): AgentBuilder<TParams, TListensTo, TEmits, TDeps, TTools, TFolds> {
     assertAfterCrash(mode);

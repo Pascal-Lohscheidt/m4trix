@@ -113,6 +113,8 @@ export type RunPlace = {
   readonly ref: () => RunRef | undefined;
   /** What an event of the run is only stored with: that this process has the run. */
   readonly guard: () => RunGuard;
+  /** Whether no other process can have the run by now (see `Ownership`). */
+  readonly isHeld: () => true | Promise<boolean>;
   /** Whether it ever had the place; `undefined` while the ledger has not answered. */
   readonly hasBegun: () => boolean | undefined;
   /** A run that goes on here and is in the way of this one: the ledger need not be asked then. */
@@ -728,6 +730,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         : (together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns),
       ref: () => (isOpen ? ref : undefined),
       guard: () => ({ runId, epoch: ref?.epoch ?? 1 }),
+      isHeld: () => ownership.isHeld(ref ?? self),
       hasBegun: () => ref !== undefined || (isUnanswered ? undefined : false),
       busyWith: () => goingOnWith(place)?.meta,
       isPending: () => isPending && !place.request.isOver(),

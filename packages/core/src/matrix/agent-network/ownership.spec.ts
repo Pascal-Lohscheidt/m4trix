@@ -221,6 +221,118 @@ describe('a process that was silent for longer than its lease', () => {
   });
 });
 
+describe('whether a run is still of this process', () => {
+  /** The process stands still, and the clock goes on. */
+  const standStill = (ms: number): void => {
+    vi.setSystemTime(Date.now() + ms);
+  };
+
+  it('is known without a question for as long as it says that it is there', async () => {
+    const { ownership, open, heartbeat, owned } = create();
+    const run = await open('a');
+    expect(ownership.isHeld(run)).toBe(true);
+    await vi.advanceTimersByTimeAsync(100 * SECOND);
+    const later = await open('b');
+    heartbeat.mockClear();
+    expect([ownership.isHeld(run), ownership.isHeld(later)]).toEqual([true, true]);
+    expect(heartbeat).not.toHaveBeenCalled();
+    expect(owned).not.toHaveBeenCalled();
+  });
+
+  it('is asked once for all when it stood still', async () => {
+    const { ownership, open, heartbeat } = create();
+    const [first, second] = [await open('a'), await open('b')];
+    standStill(30 * SECOND);
+    // One that it opens now says nothing of the others.
+    const third = await open('c');
+    expect(ownership.isHeld(third)).toBe(true);
+    const answers = [ownership.isHeld(first), ownership.isHeld(second)];
+    expect(answers).toEqual([expect.any(Promise), expect.any(Promise)]);
+    expect(await Promise.all(answers)).toEqual([true, true]);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+    expect(ownership.isHeld(first)).toBe(true);
+  });
+
+  it('is not so when another process has the run', async () => {
+    const { ownership, open, takeOver, lost } = create();
+    const run = await open('a');
+    standStill(60 * SECOND);
+    await takeOver();
+    expect(await ownership.isHeld(run)).toBe(false);
+    expect(lost).toEqual(['a']);
+    expect(await ownership.isHeld(run)).toBe(false);
+  });
+
+  it('is asked again when the process stood still while it waited for the answer', async () => {
+    const answer = createDoor();
+    let calls = 0;
+    const { ownership, open, takeOver } = create({
+      wrap: ({ owned }) => ({
+        owned: async (owner) => {
+          const said = await owned(owner);
+          if (++calls === 1) await answer.opened;
+          return said;
+        },
+      }),
+    });
+    const run = await open('a');
+    standStill(60 * SECOND);
+    const isHeld = ownership.isHeld(run);
+    await vi.advanceTimersByTimeAsync(0);
+    standStill(60 * SECOND);
+    await takeOver();
+    answer.open();
+    expect(await isHeld).toBe(false);
+    expect(calls).toBe(2);
+  });
+
+  it('is asked until the store answers', async () => {
+    let isDown = true;
+    const { ownership, open } = create({
+      wrap: ({ heartbeat }) => ({
+        heartbeat: async (beat) => {
+          if (isDown) throw new Error('no connection');
+          return heartbeat(beat);
+        },
+      }),
+    });
+    const run = await open('a');
+    standStill(60 * SECOND);
+    const answered = vi.fn();
+    void Promise.resolve(ownership.isHeld(run)).then(answered);
+    await vi.advanceTimersByTimeAsync(20 * SECOND);
+    expect(answered).not.toHaveBeenCalled();
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
+    expect(answered).toHaveBeenCalledWith(true);
+  });
+
+  it('is asked also when the clock was set back', async () => {
+    const { ownership, open, heartbeat } = create();
+    const run = await open('a');
+    standStill(-3_600 * SECOND);
+    expect(await ownership.isHeld(run)).toBe(true);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not so once the run is closed, or the app has stopped', async () => {
+    const { ownership, open } = create();
+    const [closed, left] = [await open('a'), await open('b')];
+    await ownership.close(closed);
+    expect(await ownership.isHeld(closed)).toBe(false);
+    await ownership.stop();
+    expect(await ownership.isHeld(left)).toBe(false);
+  });
+
+  it('is nothing to ask a store of one process', async () => {
+    const { ownership, open, heartbeat } = create({ durable: false });
+    const run = await open('a');
+    standStill(3_600 * SECOND);
+    expect(ownership.isHeld(run)).toBe(true);
+    expect(heartbeat).not.toHaveBeenCalled();
+  });
+});
+
 describe('a run that this process claims back before it knows that it had lost it', () => {
   /** A run that others had meanwhile, as the ledger gave it to this process then and gives it now. */
   const claimedBack = async () => {

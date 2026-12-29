@@ -68,7 +68,12 @@ Each call of the tool has its own steps. When a tool with [`.retry()`](patterns.
 
 ### Pass on the `idempotencyKey`
 
-One gap is left: the server can die after the payment, and before the result is stored. Then the function runs again. Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. `idempotencyKey` is the same each time the step is taken, and no other step has it.
+Two gaps are left, and `once` cannot close them:
+
+- **The server dies after the payment, and before the result is stored.** Then the function runs again.
+- **The server stands still while the function runs,** for longer than its `lease`, such as a computer that goes to sleep. Another server takes the run and pays. Then the first one wakes up and pays, too. When it stood still before the function began, nothing happens: `once` asks the store first whether the run is still its own.
+
+Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. `idempotencyKey` is the same each time the step is taken, and no other step has it.
 
 ## Choose another behavior
 
@@ -80,7 +85,7 @@ One gap is left: the server can die after the payment, and before the result is 
 | `'fail'` | The agent never gets an event twice. The run fails with the kind `abandoned` |
 | `'continue'` | The logic runs again, but all that it emits, asks and begins is new. Take it only when your logic reads in a [fold](../concepts/context.md) how far it came, and goes on from there |
 
-Take `'fail'` when a second time would be worse than a failed run, and the service takes no key:
+Take `'fail'` when a second time would be worse than a failed run, and the service takes no key. **Put the step into `once` there, too.** `'fail'` keeps the next server from paying. Only `once` keeps back a server that had stood still and lost the run:
 
 <Snippet file="guides/crash-recovery/shop.ts" region="fail" title="bank.ts" />
 

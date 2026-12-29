@@ -132,7 +132,7 @@ What happens when the server crashes while the agent is at work, and another one
 |--------|---|
 | `'rerun'` (default) | The logic runs again for the same event. What it had emitted, asked and begun is found again, and does not happen twice |
 | `'continue'` | The logic runs again, and all that it emits, asks and begins is new. For logic that reads in a [fold](#foldsfolds) how far it came. What its [tools](tools.md) did is found again by the `toolCallId` |
-| `'fail'` | It never gets an event twice. The run fails with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
+| `'fail'` | It never gets an event twice. The run fails with the kind [`abandoned`](io-adapters.md#run-lifecycle). Take `once` for a payment [here as well](../guides/crash-recovery.md#choose-another-behavior) |
 
 ## `emit`
 

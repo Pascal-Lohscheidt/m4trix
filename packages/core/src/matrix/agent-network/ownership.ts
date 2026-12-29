@@ -41,6 +41,12 @@ export type Ownership = {
    * the run is somebody else's. Resolves after the first time, whatever came of it.
    */
   readonly settle: (run: RunId, end: () => Promise<void>) => Promise<void>;
+  /**
+   * Whether no other process can have the run: `true` when the ledger has answered a sign of life
+   * that is younger than the lease. If not, it asks: `false` when somebody else has the run, or it is
+   * over here.
+   */
+  readonly isHeld: (run: RunId) => true | Promise<boolean>;
   /** Whether a run is over here, and the ledger could not be told yet (see `settle`). */
   readonly isOver: (run: RunId) => boolean;
   /** Tries to tell it at once: `true` when that is done now. */
@@ -80,6 +86,8 @@ type OwnershipOptions = {
 type Entry = {
   /** How the ledger knows it, once it has said so. */
   ref: OwnedRun | undefined;
+  /** When it was asked for it, in epoch milliseconds: that was a sign of life for this run. */
+  openedAt: number;
   onLost: () => void;
   /** It is being closed: that the ledger has it no more says nothing then. */
   isClosing: boolean;
@@ -128,6 +136,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     if (lost) drop(runId, lost);
     const entry: Entry = {
       ref: undefined,
+      openedAt: Number.NEGATIVE_INFINITY,
       onLost: () => {},
       isClosing: false,
       end: undefined,
@@ -168,6 +177,8 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   let beatAt = Number.NEGATIVE_INFINITY;
   let unanswered = 0;
   let hasBeatFailed = false;
+  /** When the last one was sent that has an answer, and every run was held that still is. */
+  let aliveAt = Number.NEGATIVE_INFINITY;
   /** How often the lease had ended, as far as this process has done something about it. */
   let lapses = 0;
 
@@ -196,11 +207,15 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     }
   };
 
-  const beat = async (): Promise<void> => {
-    const now = Date.now();
-    const since = now - beatAt;
+  const beatInTurn = async (): Promise<void> => {
+    const since = Date.now() - beatAt;
     // Every run has its timer, and one heartbeat is enough for all. A clock may be set back.
     if (since >= 0 && since < (unanswered > 0 ? leaseMs / 3 : every * 0.75)) return;
+    await beat();
+  };
+
+  const beat = async (): Promise<void> => {
+    const now = Date.now();
     beatAt = now;
     unanswered++;
     try {
@@ -209,6 +224,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
         await findLost();
         lapses = answer.lapses;
       }
+      aliveAt = now;
       hasBeatFailed = false;
     } catch (error) {
       if (!hasBeatFailed) {
@@ -237,9 +253,38 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       beatFor(run, entry);
-      beat();
+      beatInTurn();
     }, every);
     letGoOfTimer(entry.timer);
+  };
+
+  /* ─── Being sure of a run ─── */
+
+  /** By the clock of the system: others stand still while the computer is asleep. */
+  const isYoung = (at: number): boolean => {
+    const age = Date.now() - at;
+    return age >= 0 && age < leaseMs;
+  };
+  /** The sign of life that is on its way for those who wait for it. */
+  let asking: Promise<void> | undefined;
+  const isHeld: Ownership['isHeld'] = (run) => {
+    const entry = find(run);
+    const isThere = (): boolean =>
+      entry !== undefined && find(run) === entry && !entry.isClosing && !entry.end && !isStopped;
+    const isSure = (): boolean => isYoung(aliveAt) || isYoung(entry?.openedAt as number);
+    if (!ledger.durable || (isThere() && isSure())) return true;
+    return (async () => {
+      while (isThere()) {
+        // The process may stand still at any time, also while it waits for the answer.
+        if (isSure()) return true;
+        asking ??= beat().finally(() => {
+          asking = undefined;
+        });
+        await asking;
+        if (hasBeatFailed) await new Promise((resolve) => setTimeout(resolve, every));
+      }
+      return false;
+    })();
   };
 
   /* ─── Runs that are over ─── */
@@ -281,11 +326,13 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     open: async (run, onLost) => {
       // From now on it is no stray.
       entryOf(run);
+      const now = Date.now();
       const answer = await ledger.open({ ...run, owner: owner(), leaseMs, group: group() });
       // It may have been given up meanwhile, and the ledger has it all the same.
       const entry = entryOf(run);
       if (answer.status === 'opened') {
         entry.ref = answer.run;
+        entry.openedAt = now;
         entry.onLost = onLost;
         beatFor(run, entry);
       } else if (!entry.ref && !entry.end) {
@@ -319,6 +366,7 @@ export function createOwnership(options: OwnershipOptions): Ownership {
       entry.end = end;
       if (!(await endNow(idOf(run), entry))) beatFor(run, entry);
     },
+    isHeld,
     isOver: (run) => find(run)?.end !== undefined,
     settleNow: async (run) => {
       const entry = find(run);
