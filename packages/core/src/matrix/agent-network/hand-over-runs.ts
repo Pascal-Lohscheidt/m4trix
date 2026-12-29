@@ -102,7 +102,8 @@ export const handOverRuns = (app: {
   };
 
   return Effect.gen(function* () {
-    yield* refuseWaiting;
+    // On its own: only the store knows of a message that is on its way into a run whether that has it.
+    yield* Effect.forkDetach(refuseWaiting, { startImmediately: true });
     yield* Effect.raceFirst(awaitRuns, drained);
 
     const startedAt = yield* Clock.currentTimeMillis;

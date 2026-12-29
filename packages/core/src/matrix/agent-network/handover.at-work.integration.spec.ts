@@ -1,12 +1,15 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
+import { ContextFold } from '../context/context-fold.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import {
   atWork,
+  Done,
   Draft,
   Go,
   staff,
+  timeOf,
   untilAborted,
   untilRunEnds,
   type Work,
@@ -370,6 +373,80 @@ describe('a message for a run that goes on', () => {
     await untilRunEnds(servers);
     expect(await servers.log()).toEqual(['go', 'word', 'run.recovered', 'run.completed']);
     expect(heard).toEqual(['old hears go', 'new hears go', 'new hears word']);
+  });
+
+  it('holds up nobody when the store does not take it', async () => {
+    const { servers, reached } = slowStore(isWord);
+    const old = await servers.start([...staff('old', untilAborted), helper()]);
+    await old.app.start(Go.make({}), { contextId, runId: 'r' });
+    await wait(SECOND);
+    const starting = old.app.start(Word.make({ text: 'also' }), { contextId, whenBusy: 'steer' });
+    await soon(reached);
+    expect(await timeOf(() => old.app.stop())).toBeLessThanOrEqual(10 * SECOND);
+    expect(old.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('stopped before the store had answered'),
+      { runIds: ['r'] },
+    );
+    const refused = await soon(starting);
+    expect(await refused.outcome()).toMatchObject({ payload: { reason: 'shutdown' } });
+    await servers.start([...staff('new'), helper()]);
+    await untilRunEnds(servers);
+    expect(await servers.log()).toEqual(wholeLog);
+  });
+
+  it.each([
+    ['before', false, ['old reads []']],
+    ['after', true, ['new takes []', 'new reads []']],
+  ])('that an agent has taken, and another process as well, fails nothing: the store says so %s the app stops', async (_, isLate, rest) => {
+    const Words = ContextFold.of('words', { scope: 'run' })
+      .initial((): readonly string[] => [])
+      .on(Word, (words, { payload }) => [...words, payload.text]);
+    const takes = createDoor();
+    const did: string[] = [];
+    const listener = (by: string) =>
+      Agent.of('editor')
+        .listensTo([Go, Word])
+        .emits([Done])
+        .folds([Words])
+        .logic(async ({ triggerEvent, inbox, folds, emit }) => {
+          if (!Go.is(triggerEvent)) return;
+          await takes.opened;
+          const taken = inbox.take([Word]).map(({ payload }) => payload.text);
+          did.push(`${by} takes [${taken}]`);
+          did.push(`${by} reads [${await folds.words()}]`);
+          emit(Done.make({ by }));
+        });
+    let isSlow = false;
+    const { servers, goOn, reached } = slowStore((event) => isSlow && isWord(event));
+    const old = await servers.start([listener('old')]);
+    await old.app.start(Go.make({}), { contextId, runId: 'r' });
+    const also = { ...{ contextId, idempotencyKey: 'k' }, whenBusy: 'steer' } as const;
+    const starting = old.app.start(Word.make({ text: 'also' }), also);
+    await wait(SECOND);
+    const next = await servers.start([listener('new')]);
+    const other = await soon(
+      next.app.start(Word.make({ text: 'also' }), { ...also, whenBusy: 'parallel' }),
+    );
+    isSlow = true;
+    takes.open();
+    await soon(reached);
+    if (!isLate) {
+      goOn();
+      await soon(starting);
+    }
+    const stopped = old.app.stop();
+    await wait(SECOND);
+    goOn();
+    await soon(stopped);
+    expect(await starting).toMatchObject({ runId: other.runId, duplicate: true });
+    await untilRunEnds(servers);
+    expect(did).toEqual(['old takes [also]', ...rest]);
+    expect(await servers.record('r')).toMatchObject({ result: { status: 'completed' } });
+    expect((await servers.log()).filter((name) => name === 'word')).toHaveLength(1);
+    for (const { error, warn } of [old, next]) {
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    }
   });
 });
 
