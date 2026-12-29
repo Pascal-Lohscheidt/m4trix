@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 const TRACING_AWS_ENTRY_SINCE = { major: 0, minor: 11 };
 /** First @m4trix/tracing release that records runs with status `'cancelled'`, which the viewer shows. */
 const TRACING_CANCELLED_STATUS_SINCE = { major: 0, minor: 12 };
+/** The @m4trix/tracing release of @m4trix/core 0.19: npm refuses the viewer next to it otherwise. */
+const TRACING_OF_CORE_0_19 = { major: 0, minor: 16 };
 
 describe('package contract', () => {
   it('imports the AWS adapters from the @m4trix/tracing/aws entry', async () => {
@@ -34,5 +36,12 @@ describe('package contract', () => {
     const [major, minor] = [Number(match?.[1]), Number(match?.[2])];
     expect(major).toBe(TRACING_CANCELLED_STATUS_SINCE.major);
     expect(minor).toBeGreaterThanOrEqual(TRACING_CANCELLED_STATUS_SINCE.minor);
+  });
+
+  it('accepts the @m4trix/tracing release that goes with @m4trix/core 0.19', async () => {
+    const { default: pkg } = await import('../package.json');
+    const { major, minor } = TRACING_OF_CORE_0_19;
+
+    expect(pkg.peerDependencies['@m4trix/tracing']).toBe(`^${major}.${minor}.0`);
   });
 });

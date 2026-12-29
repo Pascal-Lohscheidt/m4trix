@@ -42,6 +42,20 @@ pnpm add @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb @aws-sdk/client-s3
 
 The sidecar CLI (`m4trix-tracing-sidecar`) bundles the AWS SDK and needs no extra install.
 
+## Upgrading to 0.16
+
+- **`toM4trixTracer` needs `@m4trix/core` 0.19.** Install both in one command, and
+  `@m4trix/trace-viewer` 0.25 with them if you use it: npm refuses other combinations.
+- **Traces are written while they go on,** every 5 seconds, not only when they are over.
+  `flushIntervalMs` changes that; `Infinity` is what it was before.
+- **One trace shows a run with all the runs that its agents begin,** and adds up what they cost. A
+  detached run has a trace of its own.
+- **A model call is counted once** when an agent both traces it and reports its usage.
+- **A run that was stopped, or that moved to another server, is no error.** What was cut off in it is
+  `cancelled`.
+
+No storage migration is needed.
+
 ## Upgrading to 0.12
 
 0.12 makes the tracer safe to run in production and records much more per run. No storage
