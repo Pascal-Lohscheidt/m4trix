@@ -69,7 +69,8 @@ export type RunData = {
   readonly agents?: readonly string[];
   /**
    * The run was cancelled, for this reason, while it waited for its turn and another process had its
-   * event, too (see `StartRequest`). It never began, and the record keeps everybody from doing so.
+   * event, too (see `StartRequest`), or was asked to cancel it (see `withdrawnUnseen`). It never began,
+   * and the record keeps everybody from doing so.
    */
   readonly withdrawn?: RunCancelledPayload['reason'];
   /** This is no run either, but says that the end of one is still to be told (see `OwedReport`). */
@@ -99,6 +100,14 @@ export const takerIdOf = (data: unknown): string | undefined =>
 /** The run whose end is still to be told, when the record is there for that. */
 export const reportIn = (data: unknown): OwedReport | undefined =>
   (data as Partial<RunData> | undefined)?.report;
+
+/**
+ * The `data` of a record that says so of a run whose process only has its event in memory: whoever is
+ * to cancel it knows its id, and nothing else.
+ */
+export const withdrawnUnseen = (
+  reason: RunCancelledPayload['reason'],
+): Pick<RunData, 'version' | 'withdrawn'> => ({ version: 1, withdrawn: reason });
 
 /** Why the run was cancelled before it began, when the record says that. */
 export const withdrawnIn = (data: unknown): RunCancelledPayload['reason'] | undefined =>

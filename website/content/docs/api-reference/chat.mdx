@@ -43,7 +43,7 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 
 Any other error goes to your server. How large a request may be is up to your server as well: m4trix sets no limit.
 
-Servers that share a store act as one: each request may reach any of them. Only a message that waits is known to its own server alone. See [Several processes](../guides/deployment.md#several-processes).
+Servers that share a store act as one: each request may reach any of them. Only a message that waits is known to its own server alone. A `DELETE` that names its `run` stops it from every server. See [Several processes](../guides/deployment.md#several-processes).
 
 ### The stream of the whole chat
 
@@ -117,7 +117,7 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
 - **A run that this page has not begun** is shown when the user comes back to the page, unless you set `follow: true`. When this page sends a message while such a run goes on, it shows that run too.
 - **What is written on another server** is shown when the step of the model is done, not word by word: see [Several processes](../guides/deployment.md#several-processes).
-- **A message that waits is in no store yet.** When the server stops then, and the page that sent it is closed, it is lost. A page that comes to another server can neither see nor stop it before its turn.
+- **A message that waits is in no store yet.** When the server stops then, and the page that sent it is closed, it is lost. A page that loads the chat from another server can neither see nor stop it before its turn. The page that has sent it can.
 - **With `whenBusy: 'steer'`** a message can be there twice for a moment, until the page has the answer to its request.
 - **A chat is loaded as a whole.** There are no pages of older messages.
 - **What sub-agents do** (`children: true`) is shown live only.

@@ -377,6 +377,20 @@ describe('chatEndpoint', () => {
     });
 
     test.each([
+      ['one that is too long', 'r'.repeat(256)],
+      ['one that no store takes', 'run\0'],
+    ])('to stop a run by an id that is no id: %s', async (_what, run) => {
+      const { ask, send } = await serve(['Hello.']);
+      await eventsOf(await send(userMessage('Hi')));
+      const response = await ask('DELETE', { run });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        issues: [{ path: 'run', message: 'Expected the id of a run' }],
+      });
+    });
+
+    test.each([
       ['no event of a chat', { name: 'other', payload: {} }, 'name'],
       ['the end of a run', { name: 'm4trix:run.completed', payload: {} }, 'name'],
       ['an answer of the agent', { name: 'chat.assistant-message', payload: {} }, 'name'],

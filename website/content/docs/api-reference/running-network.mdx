@@ -174,7 +174,7 @@ It works across the requests of one `AgentNetwork` object, also without an app, 
 
 Servers that share a store with a [record of runs](stores.md#a-record-of-runs), such as [Postgres](../guides/postgres-store.md#runs), act as one. The network has the same [`name`](agent-network.md#setup-options) on all of them. `whenBusy`, [`reply`](#reply), [`cancel`](#cancel) and the handles of runs then work wherever the run goes on. What is different when it is on another server:
 
-- **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next. Only its own server knows it, so only that one can cancel it before its turn.
+- **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next. Only its own server knows it, so [`cancel`](#cancel) finds it only there before its turn. The `DELETE` of a [chat](chat.md#chatendpoint) stops it from every server, with the `run` of its message.
 - **`'interrupt'`, `'steer'`, `cancel` and `reply`** send a message through the store. The other server gets it within 2 seconds.
 - **When that server does not answer** for 6 seconds, `cancel` resolves with `true`: the store has the request, and the run ends once its server is back, or another one takes it over. `reply` resolves with `false`, and the answer is not taken later either. Send it again.
 - **An event with a [secret](agent-network-event.md#in-the-store-and-on-the-wire)** cannot go through the store. `reply` rejects with a `NonJsonPayloadError`, and `'steer'` waits as `'queue'` does.

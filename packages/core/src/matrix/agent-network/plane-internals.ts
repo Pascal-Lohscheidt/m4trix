@@ -226,6 +226,10 @@ export type PlaneInternals = {
   readonly isOpen: RunPlaces['isOpen'];
   /** See `RunPlaces`. */
   readonly takerOf: RunPlaces['takerOf'];
+  /** See `RunPlaces`. */
+  readonly keepFromBeginning: (
+    run: RunMeta & Conversation,
+  ) => ReturnType<RunPlaces['keepFromBeginning']>;
   /**
    * Called when the plane's agents stop: its runs go on nowhere any more. Their unstored emits
    * settle as not stored (their outboxes are gone), and they leave the network's registry.
@@ -581,6 +585,12 @@ export const findTakerOf = async (
   const { whereTo, takerOf } = internalsOf(plane);
   return whereTo(run.runId) ?? (await takerOf(run));
 };
+
+/** @internal See `RunPlaces.keepFromBeginning`. `false` when no other process has the store. */
+export const keepFromBeginning = async (
+  plane: EventPlane,
+  run: RunMeta & Conversation,
+): Promise<boolean> => (await internalsOf(plane).keepFromBeginning(run)) ?? false;
 
 /**
  * @internal Makes `claim.meta` a run going on on `plane` (see `RunRegistry`), before its first event

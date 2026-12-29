@@ -27,6 +27,7 @@ import {
   startIdOf,
   takerIdOf,
   withdrawnIn,
+  withdrawnUnseen,
 } from './run-data.js';
 import {
   ConversationBusyError,
@@ -326,6 +327,16 @@ export type RunPlaces = {
     run: RunMeta & Conversation,
     startId?: string,
   ) => Promise<RunMeta | undefined> | undefined;
+  /**
+   * Has nobody begin the run any more, for one that is not in this process: it may wait in the memory
+   * of another one, or be on its way there, and the ledger knows nothing of it. Whoever has its event
+   * finds that out when it asks for its turn. Resolves with `false` when the run has begun already, or
+   * is over. `undefined` at once when no other process has the store.
+   */
+  readonly keepFromBeginning: (
+    run: RunMeta & Conversation,
+    app: Pick<AskingApp, 'ownership'>,
+  ) => Promise<boolean> | undefined;
   /** What tells of events that other processes store; `undefined` when no other one has the store. */
   readonly tails: ConversationTails | undefined;
   /** Tells other processes which of their runs are read here; `undefined` without any others. */
@@ -784,15 +795,25 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   const saysWhoTook = (place: Place, record: RunRecord): boolean =>
     takerIdOf(record.data) !== undefined && isOfItsEvent(place, record);
 
+  /** Whether another process was asked to cancel the run of `place`, and knew no more than its id. */
+  const isWithdrawnUnseen = ({ request: { meta } }: Place, { key, data }: RunRecord): boolean =>
+    withdrawnIn(data) !== undefined &&
+    startIdOf(data) === undefined &&
+    key.contextId === meta.contextId;
+
   /** Why the run gets no place: `other` has its key or its id, or another process has its event. */
   const refusalOf = (place: Place, other: RunRecord): DuplicateRunError | RunIdInUseError => {
     const { meta, idempotencyKey } = place.request;
     const isSameStart = idempotencyKey !== undefined && other.idempotencyKey === idempotencyKey;
     const mayHaveIt = place.isShared() || takerIdOf(other.data) !== undefined;
-    if (!isSameStart && !(mayHaveIt && isOfItsEvent(place, other))) {
+    // Of one that nobody was told of yet, whoever starts it hears that there is none.
+    const isWithdrawn = isWithdrawnUnseen(place, other) && (place.isShared() || place.isWaiting());
+    if (!isSameStart && !isWithdrawn && !(mayHaveIt && isOfItsEvent(place, other))) {
       return new RunIdInUseError(meta.runId);
     }
     place.decide();
+    // Nobody has told those yet that this process has sent its event to.
+    if (isWithdrawn) place.forgetCopies();
     return new DuplicateRunError(earlierRunOf(other));
   };
 
@@ -904,6 +925,23 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
   /** Closes the record that says who took an event: now, or as soon as the store takes that. */
   const closeTaken = (ownership: Ownership, record: RunRecord): Promise<void> =>
     ownership.settle(record, () => ownership.close(record));
+
+  /**
+   * Has the ledger say that the run was cancelled before it began. Resolves with what it has of it:
+   * that, or somebody was faster.
+   */
+  const storeWithdrawn = async (
+    ownership: Ownership,
+    run: Pick<RunRef, 'key' | 'runId'> & { readonly data: unknown },
+    reason: RunCancelledPayload['reason'],
+  ): Promise<RunRecord> => {
+    const { run: found } = await ownership.open({ ...run, slot: 'none' }, () => {});
+    if (withdrawnIn(found.data) !== undefined && found.open) {
+      const result: RunResult = { status: 'cancelled', payload: { reason } };
+      await ownership.close(found, { result });
+    }
+    return found;
+  };
 
   /* ─── One place ─── */
 
@@ -1119,13 +1157,10 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
 
       withdraw: (reason) => {
         const record = { key, runId, data: { ...data, withdrawn: reason } };
-        const result: RunResult = { status: 'cancelled', payload: { reason } };
         const keepOthersOut = async (): Promise<EarlierRun | undefined> => {
-          const { run } = await ownership.open({ ...record, slot: 'none' }, () => {});
-          if (withdrawnIn(run.data) !== undefined) {
-            if (run.open) await ownership.close(run, { result });
-          } else if (!isOwn(run) || !ownership.has(run)) return earlierRunOf(run);
-          return undefined;
+          const run = await storeWithdrawn(ownership, record, reason);
+          if (withdrawnIn(run.data) !== undefined) return undefined;
+          return isOwn(run) && ownership.has(run) ? undefined : earlierRunOf(run);
         };
         withdrawing ??= (async () => {
           let faster: EarlierRun | undefined;
@@ -1358,6 +1393,22 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     return taken && { runId: taken.meta.runId, contextId };
   };
 
+  const keepFromBeginning = async (
+    run: RunMeta & Conversation,
+    { ownership = ownershipOfNetwork }: Pick<AskingApp, 'ownership'>,
+  ): Promise<boolean> => {
+    const reason = 'requested';
+    const withdrawn = { key: storeKeyOf(run), runId: run.runId, data: withdrawnUnseen(reason) };
+    const store = (): Promise<RunRecord> => storeWithdrawn(ownership, withdrawn, reason);
+    try {
+      return withdrawnIn((await store()).data) !== undefined;
+    } catch (error) {
+      // Who asked for it may be gone before the store is back.
+      void ownership.settle(withdrawn, store);
+      throw error;
+    }
+  };
+
   return {
     claim,
     abandoned,
@@ -1408,6 +1459,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     reach: (run, app, how) => (ledger.durable ? reach(run, app, how) : undefined),
     isOpen: ledger.durable ? async (run) => (await recordOf(run))?.open : undefined,
     takerOf: (run, startId) => (ledger.durable ? takerOf(run, startId) : undefined),
+    keepFromBeginning: (run, app) => (ledger.durable ? keepFromBeginning(run, app) : undefined),
     inspect: async () => ({
       open: (await Promise.all([...ownerships].map(({ count }) => count()))).reduce(
         (sum, count) => sum + count,

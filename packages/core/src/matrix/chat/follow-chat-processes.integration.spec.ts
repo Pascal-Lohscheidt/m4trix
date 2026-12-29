@@ -286,7 +286,7 @@ describe('DELETE with several runs', () => {
     expect((await stop('Second', 'First', 'nobody')).status).toBe(200);
     await here.is('ready');
     expect(inShort(here.snapshot())).toEqual(['user: First', 'assistant: re: First (cancelled)']);
-    expect((await stop('Second', 'First')).status).toBe(404);
+    expect((await stop('First')).status).toBe(404);
     const later = openPage(other);
     await later.is('ready');
     expect(inShort(later.snapshot())).toEqual(inShort(here.snapshot()));

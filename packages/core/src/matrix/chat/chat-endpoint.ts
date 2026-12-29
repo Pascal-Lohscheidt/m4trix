@@ -2,7 +2,12 @@ import type { Schema as S } from 'effect';
 import type { Envelope } from '../agent-network/envelope.js';
 import { beginningId, idBefore, sseEventId } from '../agent-network/event-position.js';
 import { LONGEST_ID } from '../agent-network/given-ids.js';
-import { findTakerOf, goingOnIn, isRunKnown } from '../agent-network/plane-internals.js';
+import {
+  findTakerOf,
+  goingOnIn,
+  isRunKnown,
+  keepFromBeginning,
+} from '../agent-network/plane-internals.js';
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
@@ -287,9 +292,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const { events } = await history.context({ names });
     // Or on another server that was sent the same: this one finds that out when its turn comes.
     const begun = new Set(events.flatMap(({ meta }) => [meta.eventId, meta.runId]));
-    const waiting = inLine.filter(
-      ({ meta }) => !begun.has(meta.eventId) && !begun.has(meta.runId),
-    );
+    const waiting = inLine.filter(({ meta }) => !begun.has(meta.eventId) && !begun.has(meta.runId));
     const shown = waiting.filter(({ name }) => names.includes(name));
     const newest = events[events.length - 1];
     const here = goingOnIn(running.plane, chat.contextId, chat.principal?.id).map(
@@ -327,20 +330,55 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
 
   const DELETE = route(async ({ chat }, { running }, request) => {
     const toolCallId = inQuery(request, 'call');
-    const runs = toolCallId
-      ? await tasksOf(running, chat, toolCallId)
-      : await turnsOf(running, chat, new URL(request.url).searchParams.getAll('run'));
-    const stopped = await Promise.all(runs.map((id) => running.cancel(id, chat)));
-    if (!stopped.includes(true)) throw new ExposeRunNotFoundError();
+    const stopped = toolCallId
+      ? await cancelAll(running, chat, await tasksOf(running, chat, toolCallId))
+      : await stopTurns(running, chat, new URL(request.url).searchParams.getAll('run'));
+    if (!stopped) throw new ExposeRunNotFoundError();
     return Response.json(CANCELLED_BODY);
   });
 
-  /** The runs that wait in the chat or go on, or only those that `runIds` stand for. */
+  /** Whether there was anything to stop. */
+  const cancelAll = async (
+    running: RunningNetwork<TDeps>,
+    chat: ChatScope,
+    runIds: ReadonlyArray<string>,
+  ): Promise<boolean> => {
+    const stopped = await Promise.all(runIds.map((id) => running.cancel(id, chat)));
+    return stopped.includes(true);
+  };
+
+  /** Stops the runs that wait in the chat or go on, or only those that `runIds` stand for. */
+  const stopTurns = async (
+    running: RunningNetwork<TDeps>,
+    chat: ChatScope,
+    runIds: ReadonlyArray<string>,
+  ): Promise<boolean> => {
+    if (runIds.some((runId) => idIssues({ runId }).length > 0)) {
+      throw new ExposeValidationError([{ path: 'run', message: 'Expected the id of a run' }]);
+    }
+    const { turns, unknown, isThere } = await turnsOf(running, chat, runIds);
+    // Another server has them in line, or is about to. Before the run that they wait for is over.
+    const kept = isThere
+      ? await Promise.all(
+          unknown.map((runId) => keepFromBeginning(running.plane, { ...idsOf(chat), runId })),
+        )
+      : [];
+    // Those have begun meanwhile, or were over.
+    const others = unknown.filter((_, index) => kept[index] === false);
+    const begun = others.length > 0 && isThere ? (await turnsOf(running, chat, others)).turns : [];
+    const stopped = await cancelAll(running, chat, [...turns, ...begun]);
+    return stopped || kept.includes(true);
+  };
+
+  /**
+   * The runs that wait in the chat or go on, or only those that `runIds` stand for, and which of them
+   * are `unknown`. `isThere`: something has happened in the chat.
+   */
   const turnsOf = async (
     running: RunningNetwork<TDeps>,
     chat: ChatScope,
     runIds: ReadonlyArray<string>,
-  ): Promise<string[]> => {
+  ): Promise<{ turns: string[]; unknown: string[]; isThere: boolean }> => {
     // A page that sent one that steers may not know yet that a run has it.
     const wanted = await Promise.all(
       runIds.map(async (runId) => {
@@ -351,8 +389,12 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const waiting = lineOf(running, chat);
     const { events } = await running.history(chat).context({ names });
     // Those that wait first, or they would begin when the run before them is over.
-    const all = [...waiting.map(({ meta }) => meta.runId), ...goingOn(events)];
-    return [...new Set(all)].filter((id) => wanted.length === 0 || wanted.includes(id));
+    const all = new Set([...waiting.map(({ meta }) => meta.runId), ...goingOn(events)]);
+    return {
+      turns: [...all].filter((id) => wanted.length === 0 || wanted.includes(id)),
+      unknown: [...new Set(wanted)].filter((id) => !all.has(id)),
+      isThere: events.length > 0,
+    };
   };
 
   const routes = new Map(Object.entries({ GET, POST, DELETE }));

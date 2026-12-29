@@ -45,16 +45,15 @@ async function serve(script: ScriptedTurn[], { principal }: { principal?: { id: 
       whenBusy: 'steer',
       ...(principal && { auth: () => ({ allowed: true, principal }) }),
     });
-    const ask = (method: string, query = '', init: RequestInit = {}) =>
-      fetch(new Request(`http://test/api/chat?chat=42${query}`, { method, ...init }));
+    const ask = (method: string, query = '', init: RequestInit = {}, chat = '42') =>
+      fetch(new Request(`http://test/api/chat?chat=${chat}${query}`, { method, ...init }));
     return {
       ask,
       load: async () => (await (await ask('GET')).json()) as StoredChat,
-      send: (event: ChatStartEvent, run?: string) =>
-        ask('POST', run && `&run=${run}`, {
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(event),
-        }),
+      send: (event: ChatStartEvent, run?: string, chat?: string) => {
+        const headers = { 'content-type': 'application/json' };
+        return ask('POST', run && `&run=${run}`, { headers, body: JSON.stringify(event) }, chat);
+      },
       goOn: (lastEventId = '') =>
         ask('POST', '', { headers: { 'last-event-id': lastEventId }, body: '{}' }),
     };
@@ -101,13 +100,43 @@ describe.each([
     const { one, other } = await serve([never, never], options);
     for (const run of ['run-1', undefined]) {
       const stream = namesOf(await one.send(userMessage('Hi'), run));
-      expect((await other.ask('DELETE', '&run=run-2')).status).toBe(404);
       const response = await other.ask('DELETE', run && `&run=${run}`);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ cancelled: true });
       expect((await stream).at(-1)).toBe('m4trix:run.cancelled');
     }
     expect((await other.ask('DELETE')).status).toBe(404);
+    expect((await other.ask('DELETE', '&run=run-1')).status).toBe(404);
+  });
+
+  test('DELETE with the run of a message that is still on its way keeps it from beginning', async () => {
+    const { one, other, model } = await serve(['Hello.'], options);
+    // Nobody can know which chats there will be.
+    expect((await other.ask('DELETE', '&run=run-2')).status).toBe(404);
+    await namesOf(await one.send(userMessage('Hi'), 'run-1'));
+    for (const server of [other, one]) {
+      const response = await server.ask('DELETE', '&run=run-2');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ cancelled: true });
+    }
+    for (const server of [other, one]) {
+      const response = await server.send(userMessage('Second'), 'run-2');
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'run_id_in_use' });
+    }
+    expect(says(await other.load())).toEqual(['Hi', 'Hello.']);
+    expect(model.requests).toHaveLength(1);
+  });
+
+  test('DELETE does not reach a run of another chat', async () => {
+    const never = { text: 'Hello.', waitFor: gate().opened };
+    const { one, other, model } = await serve(['Hello.', never], options);
+    await namesOf(await one.send(userMessage('Hi')));
+    const stream = namesOf(await one.send(userMessage('Hi'), 'run-1', '43'));
+    await vi.waitFor(() => expect(model.requests).toHaveLength(2));
+    expect((await other.ask('DELETE', '&run=run-1')).status).toBe(404);
+    expect((await other.ask('DELETE', '&run=run-1', {}, '43')).status).toBe(200);
+    expect((await stream).at(-1)).toBe('m4trix:run.cancelled');
   });
 
   test('DELETE with the run of a message stops the run in another one that has it', async () => {

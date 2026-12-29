@@ -110,7 +110,7 @@ When a process dies, another one [carries its runs on](crash-recovery.md), and a
 ### What is different
 
 - **A text comes as a whole.** Only what is stored reaches other processes, 1 or 2 seconds later. The [pieces of a text](../api-reference/agent-network-event.md#transient-events) that a model is writing are not stored. So a page that comes back to another process in the middle of an answer keeps what it has, and gets the rest when the step of the model is done.
-- **A message that waits for its turn** is in the memory of its process. A page that loads the chat from another one does not see it until then, and the stop button of that page does not find it. When the process dies or is stopped, [`createChat`](../api-reference/chat.md#createchat) sends its message to the next one.
+- **A message that waits for its turn** is in the memory of its process. A page that loads the chat from another one does not see it until then, and its stop button does not stop it. The page that has sent it can stop it, whichever process gets the request. When the process dies or is stopped, [`createChat`](../api-reference/chat.md#createchat) sends its message to the next one.
 - **[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit)** of an agent is counted per process, so three processes call a model up to three times `n` at once.
 - **[Secrets](../api-reference/agent-network-event.md#in-the-store-and-on-the-wire) stay where they are.** An event with an `S.Redacted` cannot be stored, so it reaches no run of another process.
 
