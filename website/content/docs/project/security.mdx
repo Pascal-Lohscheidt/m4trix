@@ -10,6 +10,7 @@ sidebarTitle: "Security"
 - **Return a `principal`.** It keeps the conversations of your users apart.
 - **Let tools ask** before they do something that cannot be undone: [`.needsApproval()`](../guides/loop-agent.md#ask-before-a-tool-runs).
 - **Set `maxTokens`.** It has no default: [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets). `maxCostUsd` works once you have [said what a call costs](../guides/models.md#what-a-call-costs).
+- **Keep conversations in a database.** [The store in memory](../api-reference/stores.md#the-store-in-memory), which is the default, is for one process and for trying things out, not for many users.
 - **Look at what clients get:** which channel has `proxy.sse()`, and what is published there.
 
 ## Who may do what

@@ -5,6 +5,7 @@ import { scriptedModel } from '../../testing/scripted-model.js';
 import type { EventMeta } from '../agent-network/agent-network-event.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
+import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { DependencyLayer } from '../dependency-layer.js';
 import type { FetchHandler } from '../io/adapters/fetch-endpoint.js';
@@ -30,8 +31,9 @@ async function serve(
   turns: ScriptedTurn[],
   options: ChatEndpointOptions = {},
   subAgents: ReadonlyArray<SubAgentTool> = [],
+  store?: AgentNetworkStore,
 ) {
-  const support = supportChat(turns, undefined, subAgents);
+  const support = supportChat(turns, store, subAgents);
   const app = await support.network.start();
   running.push(app);
   const endpoint = chatEndpoint(app, options);
@@ -612,6 +614,22 @@ describe('chatEndpoint', () => {
       expect((await endpoint.fetch(form)).status).toBe(403);
       expect(read).not.toHaveBeenCalled();
       expect(await load({ user: 'ada' })).toEqual({ messages: [], after: '42//' });
+    });
+
+    test('keeps the chats of others when one user begins ever new ones', async () => {
+      const store = createInMemoryNetworkStore({ maxContexts: 5 });
+      const { send, load } = await serve(Array(21).fill('Ok.'), { auth }, [], store);
+      await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      for (let i = 0; i < 20; i++) {
+        await eventsOf(await send(userMessage('More'), { user: 'eve', chat: `chat-${i}` }));
+      }
+
+      expect(texts(await load({ user: 'ada' }))).toEqual([
+        ['user', 'Hi'],
+        ['assistant', 'Ok.'],
+      ]);
+      expect((await load({ user: 'eve', chat: 'chat-15' })).messages).toEqual([]);
+      expect((await load({ user: 'eve', chat: 'chat-16' })).messages).toHaveLength(2);
     });
 
     test('knows the events of a chat by their types', () => {

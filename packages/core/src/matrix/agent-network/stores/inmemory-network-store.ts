@@ -25,8 +25,10 @@ export type InMemoryNetworkStoreOptions = {
   ttl?: Duration.Input;
   /**
    * Max contexts kept (the same `contextId` in two namespaces counts twice). A new context over
-   * the cap evicts the least recently used one (read or written): first those of child runs, then
-   * chats, never one in which a run is going on. Default 1000; `Infinity` for no cap.
+   * the cap evicts one of the namespace that has the most of them, so that a user who begins ever
+   * new ones loses their own. Of these it is the least recently used one (read or written): first
+   * those of child runs, then chats, never one in which a run is going on. Default 1000; `Infinity`
+   * for no cap.
    */
   maxContexts?: number;
   /**
@@ -49,6 +51,18 @@ type ContextLog = {
   lastEventAt: number;
   /** Whether a run is open in it. */
   isBusy: boolean;
+};
+
+/** The contexts of one namespace. */
+type Tenant = {
+  readonly namespace: string;
+  /** How many it has, those included that may not go. */
+  size: number;
+  /** Those that may go, least recently used first. */
+  readonly chats: Map<string, ContextLog>;
+  readonly children: Map<string, ContextLog>;
+  /** The `size` under which it is in `bySize`, if one of them may go. */
+  rankedAs?: number;
 };
 
 const keyOf = (key: AgentNetworkStoreKey): string => JSON.stringify([key.namespace, key.contextId]);
@@ -79,8 +93,9 @@ function assertMaxContexts(maxContexts: number): void {
 }
 
 /**
- * In-memory `AgentNetworkStore`, the default of every network. History lives in the process: it
- * is lost on restart and not shared between instances. Bounded by `ttl` and `maxContexts`;
+ * In-memory `AgentNetworkStore`, the default of every network. It is for one process and for trying
+ * things out, not for many users: they share its room. History lives in the process: it is lost on
+ * restart and not shared between instances. Bounded by `ttl` and `maxContexts`, but not in bytes;
  * expired contexts are dropped lazily (when read, or when another context is written), so it runs
  * no timers. A context in which a run is open (see `AgentNetworkStore.runs`) is neither expired
  * nor evicted, also over `maxContexts`: its log and its record are what the run goes on with.
@@ -94,15 +109,40 @@ export const createInMemoryNetworkStore = (
   const clock = options.clock ?? systemClock;
 
   const logs = new Map<string, ContextLog>();
-  // Those that may go: each is in one of the first two, least recently used first, and in
-  // `byLastEvent`, oldest last event first. So eviction and expiry look at the front only, however
-  // many there are that may not go.
-  const chats = new Map<string, ContextLog>();
-  const children = new Map<string, ContextLog>();
+  // Those that may go: each is in one of the maps of its tenant, and in `byLastEvent`, oldest last
+  // event first. So eviction and expiry look at the front only, however many there are that may not
+  // go.
   const byLastEvent = new Map<string, ContextLog>();
-  const byUse = ({ contextId }: AgentNetworkStoreKey): Map<string, ContextLog> =>
-    isChildContext(contextId) ? children : chats;
+  const tenants = new Map<string, Tenant>();
+  /** The tenants that have one that may go, by their `size`; who was away for longest first. */
+  const bySize = new Map<number, Set<Tenant>>();
   let generations = 0;
+
+  const tenantOf = ({ namespace }: AgentNetworkStoreKey): Tenant => {
+    let tenant = tenants.get(namespace);
+    if (!tenant) {
+      tenant = { namespace, size: 0, chats: new Map(), children: new Map() };
+      tenants.set(namespace, tenant);
+    }
+    return tenant;
+  };
+  const byUse = (tenant: Tenant, { contextId }: AgentNetworkStoreKey): Map<string, ContextLog> =>
+    isChildContext(contextId) ? tenant.children : tenant.chats;
+
+  /** Puts `tenant` where it belongs in `bySize`, at the end. */
+  const rank = (tenant: Tenant): void => {
+    const { size, chats, children, rankedAs } = tenant;
+    if (rankedAs !== undefined) {
+      const among = bySize.get(rankedAs) as Set<Tenant>;
+      among.delete(tenant);
+      if (among.size === 0) bySize.delete(rankedAs);
+    }
+    tenant.rankedAs = chats.size + children.size > 0 ? size : undefined;
+    if (tenant.rankedAs === undefined) return;
+    const among = bySize.get(size);
+    if (among) among.add(tenant);
+    else bySize.set(size, new Set([tenant]));
+  };
 
   /** Puts `log` at the end of those that may go, if it may. */
   const moveToEnd = (among: Map<string, ContextLog>, log: ContextLog): void => {
@@ -110,12 +150,23 @@ export const createInMemoryNetworkStore = (
     if (!log.isBusy) among.set(log.id, log);
   };
 
+  /** Marks `log` as just used. */
+  const touch = (log: ContextLog): void => {
+    const tenant = tenantOf(log.key);
+    moveToEnd(byUse(tenant, log.key), log);
+    rank(tenant);
+  };
+
   const drop = (log: ContextLog): void => {
     // First, as it may go once its runs have.
     ledger.forget(log.key);
     logs.delete(log.id);
-    byUse(log.key).delete(log.id);
     byLastEvent.delete(log.id);
+    const tenant = tenantOf(log.key);
+    byUse(tenant, log.key).delete(log.id);
+    tenant.size -= 1;
+    rank(tenant);
+    if (tenant.size === 0) tenants.delete(tenant.namespace);
   };
 
   const isExpired = (log: ContextLog, now: number): boolean =>
@@ -129,7 +180,7 @@ export const createInMemoryNetworkStore = (
       drop(log);
       return undefined;
     }
-    moveToEnd(byUse(key), log);
+    touch(log);
     return log;
   };
 
@@ -141,19 +192,22 @@ export const createInMemoryNetworkStore = (
   };
 
   /**
-   * The contexts in the order in which they have to go: first those of child runs, whose results
-   * are in the conversation that began them.
+   * The context that has to go next, of the tenant that has the most: first those of child runs,
+   * whose results are in the conversation that began them.
    */
-  function* leastWanted(): Iterable<ContextLog> {
-    yield* children.values();
-    yield* chats.values();
-  }
+  const leastWanted = (): ContextLog | undefined => {
+    // There are few sizes, however many tenants: 1000 contexts make 44 different ones at most.
+    const [tenant] = bySize.get(Math.max(...bySize.keys())) ?? [];
+    const [log] = (tenant?.children.size ? tenant.children : tenant?.chats)?.values() ?? [];
+    return log;
+  };
 
-  /** Drops what is over the cap, but not `added`. */
-  const evict = (added: ContextLog): void => {
-    for (const log of leastWanted()) {
-      if (logs.size <= maxContexts) return;
-      if (log !== added) drop(log);
+  /** Drops what is over the cap, as far as it may go. */
+  const evict = (): void => {
+    while (logs.size > maxContexts) {
+      const log = leastWanted();
+      if (!log) return;
+      drop(log);
     }
   };
 
@@ -220,8 +274,12 @@ export const createInMemoryNetworkStore = (
         isBusy: false,
       };
       logs.set(log.id, log);
-      moveToEnd(byUse(key), log);
-      evict(log);
+      const tenant = tenantOf(key);
+      tenant.size += 1;
+      rank(tenant);
+      // Before it is one of those that may go.
+      evict();
+      touch(log);
     }
     if (event && !hasEvent(key, event.meta.eventId)) {
       log.events.push(event);
@@ -240,7 +298,7 @@ export const createInMemoryNetworkStore = (
     setBusy: (key, isBusy) => {
       const log = logs.get(keyOf(key)) as ContextLog;
       log.isBusy = isBusy;
-      moveToEnd(byUse(key), log);
+      touch(log);
       moveToEnd(byLastEvent, log);
     },
   });

@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { childContextPrefix } from '../child-context.js';
+import { randomFrom } from '../random.spec-helper.js';
 import {
   type AgentNetworkStore,
   type AgentNetworkStoreKey,
@@ -73,9 +74,13 @@ describe('createInMemoryNetworkStore', () => {
   const MINUTE = 60_000;
 
   /** Begins a run in the conversation. */
-  const openRun = async (store: AgentNetworkStore, contextId: string): Promise<RunRef> => {
+  const openRun = async (
+    store: AgentNetworkStore,
+    contextId: string,
+    namespace?: string,
+  ): Promise<RunRef> => {
     const { run } = await (store.runs as RunLedger).open({
-      key: key(contextId),
+      key: key(contextId, namespace),
       runId: unique('run'),
       start: event(contextId, 'e'),
       owner: 'process',
@@ -284,6 +289,150 @@ describe('createInMemoryNetworkStore', () => {
         [count - 10, count - 9, count - 1].map((i) => contextNames(store, `ctx-${i}`)),
       );
       expect(kept).toEqual([[], ['e'], ['e']]);
+    });
+
+    describe('with several users', () => {
+      const of = (user: string, contextId: string) => key(contextId, `principal:${user}`);
+      const has = async (store: AgentNetworkStore, user: string, contextIds: string[]) => {
+        const ends = await store.readEnds?.(contextIds.map((each) => of(user, each)));
+        return contextIds.filter((_, at) => ends?.[at] !== undefined);
+      };
+      const add = (store: AgentNetworkStore, user: string, ...contextIds: string[]) =>
+        contextIds.reduce(
+          (before, each) => before.then(() => store.append(of(user, each), event(each, 'e'))),
+          Promise.resolve(),
+        );
+      const begin = (store: AgentNetworkStore, user: string, contextId: string) =>
+        openRun(store, contextId, `principal:${user}`);
+
+      it('one who begins ever new ones pushes out only their own', async () => {
+        const store = createInMemoryNetworkStore({ maxContexts: 5 });
+        const child = `${childContextPrefix('b1')}task`;
+        await add(store, 'bob', 'b1', child);
+        const many = Array.from({ length: 50 }, (_, i) => `a${i}`);
+        await add(store, 'alice', ...many);
+
+        expect(await has(store, 'bob', ['b1', child])).toEqual(['b1', child]);
+        expect(await has(store, 'alice', many)).toEqual(['a47', 'a48', 'a49']);
+      });
+
+      it('of two who have as many, the one goes first who was away for longer', async () => {
+        const store = createInMemoryNetworkStore({ maxContexts: 4 });
+        await add(store, 'alice', 'a1', 'a2');
+        await add(store, 'bob', 'b1', 'b2');
+        await store.readContext(of('alice', 'a1'));
+
+        await add(store, 'carol', 'c1');
+        expect(await has(store, 'bob', ['b1', 'b2'])).toEqual(['b2']);
+        expect(await has(store, 'alice', ['a1', 'a2'])).toEqual(['a1', 'a2']);
+      });
+
+      it('nobody loses one in which a run goes on, or the one that is new', async () => {
+        const store = createInMemoryNetworkStore({ maxContexts: 3 });
+        for (const each of ['a1', 'a2', 'a3']) await begin(store, 'alice', each);
+        await add(store, 'bob', 'b1');
+        expect(await has(store, 'alice', ['a1', 'a2', 'a3'])).toEqual(['a1', 'a2', 'a3']);
+        expect(await has(store, 'bob', ['b1'])).toEqual(['b1']);
+        // Alice has the most, but none that may go.
+        await add(store, 'carol', 'c1');
+        expect(await has(store, 'bob', ['b1'])).toEqual([]);
+        expect(await has(store, 'carol', ['c1'])).toEqual(['c1']);
+      });
+
+      it('does not look at thousands of users, for each new conversation', async () => {
+        const count = 20_000;
+        const store = createInMemoryNetworkStore({ maxContexts: count });
+        const began = performance.now();
+        // Half of them have a run that goes on.
+        for (let i = 0; i < count; i++) {
+          if (i % 2) await begin(store, `user-${i}`, 'chat');
+          else await add(store, `user-${i}`, 'chat');
+        }
+        for (let i = 0; i < count; i++) await add(store, 'alice', `a${i}`);
+        // It takes more than a minute when each one is looked at.
+        expect(performance.now() - began).toBeLessThan(10_000);
+
+        expect(await has(store, 'user-0', ['chat'])).toEqual([]);
+        expect(await has(store, 'user-1', ['chat'])).toEqual(['chat']);
+        expect(await has(store, `user-${count - 2}`, ['chat'])).toEqual(['chat']);
+      });
+
+      it('keeps what a store would that looks at all of them', async () => {
+        type Kept = { user: string; id: string; isChild: boolean; used: number; run?: RunRef };
+        const users = ['alice', 'bob', 'carol'] as const;
+        const ids = ['1', '2', '3', '4'].flatMap((id) => [id, `${childContextPrefix(id)}task`]);
+        for (let seed = 0; seed < 300; seed++) {
+          const random = randomFrom(seed);
+          const maxContexts = 2 + random.upTo(6);
+          const store = createInMemoryNetworkStore({ maxContexts });
+          let time = 0;
+          let kept: Kept[] = [];
+          /** When something was last done with those of a user. */
+          const seen = new Map<string, number>();
+          const ofUser = (user: string) => kept.filter((each) => each.user === user);
+          const remove = (it: Kept): void => {
+            kept = kept.filter((each) => each !== it);
+            seen.set(it.user, time++);
+          };
+          const makeRoom = (added: Kept): void => {
+            while (kept.length > maxContexts) {
+              const mayGo = kept.filter((each) => each !== added && !each.run);
+              const [next] = mayGo.sort(
+                (a, b) =>
+                  ofUser(b.user).length - ofUser(a.user).length ||
+                  (seen.get(a.user) as number) - (seen.get(b.user) as number) ||
+                  Number(b.isChild) - Number(a.isChild) ||
+                  a.used - b.used,
+              );
+              if (!next) return;
+              remove(next);
+            }
+          };
+          for (let step = 0; step < 60; step++) {
+            const user = random.oneOf(users);
+            const id = random.oneOf(ids as [string, ...string[]]);
+            const known = kept.find((each) => each.user === user && each.id === id);
+            const use = (it: Kept): void => {
+              it.used = time++;
+              seen.set(user, time++);
+            };
+            const make = (): Kept => {
+              const made = known ?? { user, id, isChild: id.length > 1, used: 0 };
+              use(made);
+              if (!known) {
+                kept.push(made);
+                makeRoom(made);
+                use(made);
+              }
+              return made;
+            };
+            if (random.chance(0.1)) {
+              await store.deleteContext?.(of(user, id));
+              const gone = ofUser(user).filter(
+                (each) => each.id === id || each.id.startsWith(childContextPrefix(id)),
+              );
+              for (const each of gone) remove(each);
+            } else if (random.chance(0.3)) {
+              await store.readContext(of(user, id));
+              if (known) use(known);
+            } else if (known?.run) {
+              await store.runs?.close(known.run);
+              known.run = undefined;
+              use(known);
+            } else if (random.chance(0.4)) {
+              const run = await begin(store, user, id);
+              make().run = run;
+            } else {
+              await add(store, user, id);
+              make();
+            }
+          }
+          for (const user of users) {
+            const expected = ids.filter((id) => ofUser(user).some((each) => each.id === id));
+            expect(await has(store, user, ids), `seed ${seed}, ${user}`).toEqual(expected);
+          }
+        }
+      });
     });
 
     it('defaults to 1000 contexts', async () => {

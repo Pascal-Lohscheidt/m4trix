@@ -78,12 +78,14 @@ If your store sometimes needs more than 10 seconds and that is fine for your use
 
 ## The store in memory
 
+It is for one process, and for trying things out. All users share its room, a restart empties it, and nothing limits how many bytes it takes. For an app with many users, take [Postgres](../guides/postgres-store.md) or a database of your own.
+
 <Snippet file="guides/reference/stores.ts" region="memory" title="network.ts" />
 
 | Option | Default | |
 |--------|---------|---|
 | `ttl` | `'30 minutes'` | How long a conversation is kept after its last event. Reading does not count |
-| `maxContexts` | `1000` | How many conversations are kept. One more pushes out the one that was not used for the longest time: first those of [child runs](agent.md#run), then chats. One in which a run goes on is never pushed out |
+| `maxContexts` | `1000` | How many conversations are kept, of all users together. One more pushes out one of the principal that has the most: first those of [child runs](agent.md#run), then the chat that was not used for the longest time. One in which a run goes on is never pushed out |
 | `clock` | | For tests: an object with `currentTimeMillisUnsafe()` |
 | `durable` | `false` | Only for tests of [several processes](#test-several-processes): the network then treats the store like one that processes share, and needs a `name` |
 
