@@ -21,6 +21,8 @@ export {
   type ExposeCrossOriginErrorBody,
   ExposeNotAcceptableError,
   type ExposeNotAcceptableErrorBody,
+  ExposePayloadTooLargeError,
+  type ExposePayloadTooLargeErrorBody,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,
   ExposeValidationError,

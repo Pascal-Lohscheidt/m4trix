@@ -68,7 +68,7 @@ With React, that is `useSyncExternalStore`:
 
 <Snippet file="guides/loop-agent/client.ts" region="files" title="chat.ts" />
 
-They are sent as base64, which is a third larger. **m4trix does not limit how large a request may be:** that is up to your server, and many hosts have a limit of their own.
+They are sent as base64, which is a third larger. **A request may have 10 MB,** so files of about 7 MB in all. A larger one is refused, and the page gets the message back. For more, set [`maxBodyBytes`](../api-reference/chat.md#chatendpoint). Many hosts have a limit of their own.
 
 **A file stays in the chat, and costs something each time.** A photo of 4 MB is 5.4 MB of base64. It goes to the server and comes back with the first event of the answer. It is in the store. It goes to the model with every request, until the chat gets [too long](#long-chats). And a page that loads the chat gets it again, unless nothing has happened since its last load. For more than a few small pictures, put the files into your own storage and send their URL:
 

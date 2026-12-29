@@ -27,8 +27,27 @@ See [Auth + multi-tenant](../guides/auth-multitenant.md).
 
 - **Payloads are checked** against the schema of their event before an agent gets them. Fields that the schema does not know are dropped.
 - **In your own code, use `fromJson`** for everything from outside: a webhook, a queue. It throws when something does not fit.
-- **A schema checks the shape, not the intent.** Limit the length of texts, and what a user may ask for, in `onRequest` or in the agent.
+- **A schema checks the shape, not the intent.** What a user may ask for, you check yourself: in `auth`, which can [read what is sent](../api-reference/io-adapters.md#what-is-sent), or in the agent.
+- **A request may have 10 MB.** A larger one is refused before all of it is read. Set [`maxBodyBytes`](../api-reference/io-adapters.md#registerssestream-options) to what your pages need: for a chat without files, `100_000` is plenty.
 - **Names that start with `m4trix:`** cannot be published from outside, so no client can end a run by sending an event.
+
+## Limits per user
+
+m4trix limits one request and one run, but not how many of them a user may have. Let `auth` refuse a user who sends too many:
+
+<Snippet file="guides/auth/limits.ts" region="limit" title="app/api/chat/route.ts" />
+
+- **With several servers, count in one place** that they share, such as Redis or your database. This `Map` only knows the requests of its own process.
+- **Leave some room.** Loading a chat and connecting again count as well. `createChat` waits after a 429, and sends the message again by itself.
+
+These limits are there already:
+
+| Limit | Default | |
+|-------|---------|---|
+| [`maxBodyBytes`](../api-reference/io-adapters.md#registerssestream-options) | 10 MB | How large a request may be |
+| [`maxDuration`](../guides/error-handling-observability.md#timeouts) | 10 minutes | How long a run may take |
+| [`maxTokens`](../guides/error-handling-observability.md#run-limits-usage-and-budgets) | none | How many tokens a run may use |
+| [Messages that wait](../api-reference/running-network.md#when-the-conversation-is-busy) | 100 | How many may wait for their turn in one chat |
 
 ## What goes out
 

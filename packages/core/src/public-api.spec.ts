@@ -60,6 +60,7 @@ const expectedValues = [
   'ExposeConversationNotFoundError',
   'ExposeCrossOriginError',
   'ExposeNotAcceptableError',
+  'ExposePayloadTooLargeError',
   'ExposeRunNotFoundError',
   'ExposeValidationError',
   'ExpressEndpoint',

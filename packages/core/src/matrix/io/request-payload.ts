@@ -1,7 +1,11 @@
 import { isChildContext } from '../agent-network/child-context.js';
 import { type GivenIds, idProblems } from '../agent-network/given-ids.js';
 import type { ValidationIssue } from '../validation.js';
-import { ExposeCrossOriginError, ExposeValidationError } from './expose-errors.js';
+import {
+  ExposeCrossOriginError,
+  ExposePayloadTooLargeError,
+  ExposeValidationError,
+} from './expose-errors.js';
 import type { ExposeRequest } from './types.js';
 
 const MALFORMED_JSON: ValidationIssue = { path: '', message: 'Request body is not valid JSON' };
@@ -157,19 +161,68 @@ export function assertAskedFor(req: ExposeRequest): void {
   if (!isAskedFor) throw new ExposeCrossOriginError();
 }
 
+/** How large a request may be that has no `maxBodyBytes`. */
+const DEFAULT_MAX_BODY_BYTES = 10_000_000;
+
+/** @internal The option `maxBodyBytes`; throws for one that is no number of bytes. */
+export function pickMaxBodyBytes(value: unknown, where: string): number {
+  if (value === undefined) return DEFAULT_MAX_BODY_BYTES;
+  const isLimit =
+    value === Number.POSITIVE_INFINITY || (Number.isInteger(value) && Number(value) > 0);
+  if (isLimit) return value as number;
+  throw new Error(
+    `${where}: maxBodyBytes must be a positive integer or Infinity, got ${String(value)}`,
+  );
+}
+
+/** Throws `ExposePayloadTooLargeError` for a request that says it has more than that. */
+function assertFits(req: ExposeRequest, maxBodyBytes: number): void {
+  if (Number(headerOf(req, 'content-length')) > maxBodyBytes) {
+    throw new ExposePayloadTooLargeError(maxBodyBytes);
+  }
+}
+
+/**
+ * @internal The body of `request`, of which no more than `maxBodyBytes` are read: a client need not say
+ * how much it sends, or may send more than it says. What is left of it is up to the server, as closing
+ * it could close the connection before the client has its answer.
+ */
+export async function readBody(request: Request, maxBodyBytes: number): Promise<string> {
+  assertFits({ request }, maxBodyBytes);
+  // Without a body, or with one that somebody has read, `text` says so.
+  if (!request.body || request.bodyUsed) return request.text();
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBodyBytes) throw new ExposePayloadTooLargeError(maxBodyBytes);
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * @internal Extract the JSON payload from an ExposeRequest: a POST with a JSON body; a GET's `?payload=`
  * (URL-encoded JSON, for `EventSource`, which can only GET); Express `req.body` (parsed here when
  * a raw or text body parser left JSON as a string or buffer); else `{}`. Throws
- * `ExposeValidationError` for malformed JSON.
+ * `ExposeValidationError` for malformed JSON, and `ExposePayloadTooLargeError`.
  */
-export async function extractPayload(req: ExposeRequest): Promise<unknown> {
+export async function extractPayload(req: ExposeRequest, maxBodyBytes: number): Promise<unknown> {
+  // Of one that Express has parsed, and of one that is not JSON, all we know is what it says.
+  assertFits(req, maxBodyBytes);
   const webRequest = req.request as Request | undefined;
   if (
     webRequest?.method === 'POST' &&
     isJsonContentType(webRequest.headers?.get?.('content-type'))
   ) {
-    return parseJson(await webRequest.text());
+    return parseJson(await readBody(webRequest, maxBodyBytes));
   }
   if (webRequest?.method === 'GET') {
     const query = urlParamOf(webRequest.url, 'payload');
@@ -207,13 +260,13 @@ const isUnparsed = (body: unknown): boolean =>
  * its content type does not say so. Without that a client is told which fields are missing, all of
  * which it sent; or, when none is required, not even that.
  */
-export async function assertReadAsJson(req: ExposeRequest): Promise<void> {
+export async function assertReadAsJson(req: ExposeRequest, maxBodyBytes: number): Promise<void> {
   const webRequest = req.request as Request | undefined;
   const { method, headers, body } = (req.req ?? {}) as ExpressLikeRequest;
   const isLeftOut =
     webRequest?.method === 'POST'
       ? !isJsonContentType(webRequest.headers.get('content-type')) &&
-        (webRequest.bodyUsed || (await webRequest.text()).trim() !== '')
+        (webRequest.bodyUsed || (await readBody(webRequest, maxBodyBytes)).trim() !== '')
       : method === 'POST' &&
         !isJsonContentType(headers?.['content-type']) &&
         announceBody(headers) &&

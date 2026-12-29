@@ -184,6 +184,8 @@ export type ExposedAPI = {
   protocol: 'sse';
   /** The network's logger; adapters log stream failures to it unless given their own. */
   logger?: NetworkLogger;
+  /** How large the body of a request may be that an adapter reads itself (a stop request). */
+  maxBodyBytes?: number;
   createStream: StreamFactory;
   /**
    * Begins the run a request asks for, for a client that wants no stream: resolves once the run has

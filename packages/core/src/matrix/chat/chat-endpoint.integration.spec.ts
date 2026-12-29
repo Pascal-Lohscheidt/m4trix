@@ -632,6 +632,51 @@ describe('chatEndpoint', () => {
       expect((await load({ user: 'eve', chat: 'chat-16' })).messages).toHaveLength(2);
     });
 
+    test('can refuse a user who sends too much in a minute, as the security page shows', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+      try {
+        const requests = { minute: 0, byUser: new Map<string, number>() };
+        const isTooMany = (userId: string): boolean => {
+          const minute = Math.floor(Date.now() / 60_000);
+          if (minute !== requests.minute) {
+            requests.minute = minute;
+            requests.byUser.clear();
+          }
+          const count = (requests.byUser.get(userId) ?? 0) + 1;
+          requests.byUser.set(userId, count);
+          return count > 2;
+        };
+        const { opened, open } = gate();
+        const { ask, send, load } = await serve([{ text: 'Ok.', waitFor: opened }, 'Hi.', 'Yes.'], {
+          auth: (request) => {
+            const id = request.headers.get('x-user') ?? '';
+            return request.method !== 'DELETE' && isTooMany(id)
+              ? { allowed: false, status: 429, message: 'Too many requests' }
+              : { allowed: true, principal: { id } };
+          },
+        });
+        const eve = { user: 'eve' };
+        const first = await send(userMessage('1'), { ...eve, run: 'run-1' });
+        expect((await load(eve)).messages).toHaveLength(1);
+        const refused = await send(userMessage('2'), eve);
+        expect([refused.status, await refused.text()]).toEqual([429, 'Too many requests']);
+
+        await eventsOf(await send(userMessage('Hello'), { user: 'ada' }));
+        expect((await ask('DELETE', { ...eve, run: 'run-1' })).status).toBe(200);
+        open();
+        expect((await eventsOf(first)).names).toContain('m4trix:run.cancelled');
+
+        vi.setSystemTime(60_000);
+        await eventsOf(await send(userMessage('3'), eve));
+        expect(texts(await load(eve)).filter(([role]) => role === 'user')).toEqual([
+          ['user', '1'],
+          ['user', '3'],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     test('knows the events of a chat by their types', () => {
       const options: ChatEndpointOptions = {
         auth: async (_request, { event }) => {

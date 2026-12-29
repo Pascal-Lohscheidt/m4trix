@@ -26,7 +26,7 @@ describe('extractPayload', () => {
       { req: { method: 'POST', body: new TextEncoder().encode('{"n":1}'), headers: json } },
     ],
   ])('reads %s', async (_what, request) => {
-    expect(await extractPayload(request)).toEqual({ n: 1 });
+    expect(await extractPayload(request, 1_000)).toEqual({ n: 1 });
   });
 
   test.each([
@@ -36,14 +36,14 @@ describe('extractPayload', () => {
     ['a URL that is none', { req: { method: 'GET', url: 'http://[' } }],
     ['no URL', { req: { method: 'GET' } }],
   ])('makes {} of %s', async (_what, request) => {
-    expect(await extractPayload(request)).toEqual({});
+    expect(await extractPayload(request, 1_000)).toEqual({});
   });
 
   test.each([
     ['body', { request: new Request(url, { method: 'POST', body: '{', headers: json }) }],
     ['payload query parameter', { request: new Request('http://test/api?payload={') }],
   ])('says that the %s is not valid JSON', async (what, request) => {
-    const failure = await extractPayload(request).catch((error: unknown) => error);
+    const failure = await extractPayload(request, 1_000).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ExposeValidationError);
     expect(failure).toMatchObject({
       issues: [{ path: '', message: expect.stringContaining(`${what} is not valid JSON`) }],

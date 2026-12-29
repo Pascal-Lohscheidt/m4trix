@@ -105,6 +105,7 @@ What a request is refused with. The [endpoints](io-adapters.md#request-validatio
 | `ExposeConversationNotFoundError` | 404 | `{ error: 'conversation_not_found' }` |
 | `PositionNotFoundError` | 404 | `{ error: 'position_not_found' }` |
 | `ExposeNotAcceptableError` | 406 | `{ error: 'not_acceptable', message }` |
+| `ExposePayloadTooLargeError` | 413 | `{ error: 'payload_too_large', maxBodyBytes }` |
 | `RunIdInUseError` | 409 | `{ error: 'run_id_in_use' }` |
 | `ConversationBusyError` | 409 | `{ error: 'conversation_busy', runId }` |
 | `NetworkStoppedError` | 503 | `{ error: 'network_stopped' }` |

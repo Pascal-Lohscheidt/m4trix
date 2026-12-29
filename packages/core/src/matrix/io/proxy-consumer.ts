@@ -103,6 +103,13 @@ export type SseProxyConsumerOptions<
    */
   onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
   /**
+   * How many bytes the body of a request may have, 10 MB (`10_000_000`) without it; `Infinity` for no
+   * limit. A larger one is a 413 (`ExposePayloadTooLargeError`), after `auth`, and before anything
+   * runs. It is refused by its `content-length`, or once more than that has come. In Express a body
+   * parser reads it before, which has a limit of its own: `express.json({ limit })`.
+   */
+  maxBodyBytes?: number;
+  /**
    * The Effect layer the spans of a request go to. Default: the network's (`setup`). Not used on an
    * app (`app.expose`), whose runs are traced by what it was started with.
    */

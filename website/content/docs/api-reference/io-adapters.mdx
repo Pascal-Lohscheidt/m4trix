@@ -35,6 +35,7 @@ All are optional.
 | `whenBusy` | that of the network | What happens to a request while another run goes on in its conversation: [it waits](running-network.md#when-the-conversation-is-busy), unless you say otherwise. The stream of a run that waits opens at once |
 | `idempotencyKey` | the header `Idempotency-Key` | What makes two requests the same one, see [Send a request again](#send-a-request-again) |
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
+| `maxBodyBytes` | `10_000_000` | How many bytes the body of a request may have, 10 MB by default. A larger one gets a [413](#request-validation). `Infinity` for no limit |
 | `errorMessage` | a general sentence for errors of agents, of the store and of the stream | What the client reads as `error.message`: `({ kind, name, message, agentId }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
 | `layers` | | Only for `network.expose` |
 | `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
@@ -93,6 +94,7 @@ The response has the headers `Content-Type: text/event-stream`, `Cache-Control: 
 `ExpressEndpoint.from(api, options?)` has the same methods and options, for `(req, res, next)`.
 
 - **Use `express.json()` before it.** It takes the payload from `req.body`.
+- **For large requests, change the limit of `express.json()`.** It refuses everything over 100 KB before the endpoint sees it: `express.json({ limit: '5mb' })`. For more than 10 MB, change [`maxBodyBytes`](#registerssestream-options) as well.
 - **Unexpected errors go to `next`,** so your [error handler](../guides/express.md) sees them. The handler itself never rejects.
 - **A slow client** holds back its own stream, and nobody else.
 
@@ -121,6 +123,7 @@ The payload is the [JSON form](#wire-format) of the event. Fields the schema doe
 | 406 | `{ "error": "not_acceptable", "message": … }` | It wants no stream, and there is no [app](#start-without-a-stream) |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `runId` goes on or has ended |
 | 409 | `{ "error": "conversation_busy", "runId": … }` | The run `runId` goes on in the conversation, and `whenBusy` is `'reject'`, or [100 runs wait](running-network.md#when-the-conversation-is-busy) already |
+| 413 | `{ "error": "payload_too_large", "maxBodyBytes": 10000000 }` | The body has more bytes than [`maxBodyBytes`](#registerssestream-options). No more than that is read. An `onRequest` that reads the body itself only has this check when the request says its length |
 | 503 | `{ "error": "network_stopped" }` | After [`app.stop()`](running-network.md#stop) |
 
 Any other error goes to your server, as it was thrown: the handler of `FetchEndpoint` rejects with it.
@@ -340,6 +343,7 @@ For an id in the path, say where it is: `cancelHandler({ requestToRunId: (reques
 | 404 `{ "error": "run_not_found" }` | No such run goes on, none [waits](running-network.md#when-the-conversation-is-busy) in this process, or it belongs to somebody else |
 | 400 | No run id, or two different ones |
 | 403 `{ "error": "cross_origin", … }` | It came from a [page on another origin](#pages-on-another-origin), as a `GET`, or as a `POST` without JSON. A `DELETE` works, once you have let the origin in |
+| 413 `{ "error": "payload_too_large", … }` | It has more bytes than `maxBodyBytes` |
 | what `auth` says | `auth` refused |
 
 Only the principal of a run can stop it. If your `auth` returns none, let it decide by the `runId` it gets, or everybody can stop any run whose id they know.

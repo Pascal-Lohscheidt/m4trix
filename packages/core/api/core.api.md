@@ -1322,6 +1322,7 @@ export type ExposeCrossOriginErrorBody = {
 export type ExposedAPI = {
     protocol: 'sse';
     logger?: NetworkLogger;
+    maxBodyBytes?: number;
     createStream: StreamFactory;
     startRun?: (req: ExposeRequest) => Promise<AcceptedRun | undefined>;
     createConversationStream?: StreamFactory;
@@ -1358,6 +1359,24 @@ export class ExposeNotAcceptableError extends Error {
 export type ExposeNotAcceptableErrorBody = {
     readonly error: 'not_acceptable';
     readonly message: string;
+};
+
+// @public
+export class ExposePayloadTooLargeError extends Error {
+    constructor(maxBodyBytes: number);
+    // (undocumented)
+    readonly maxBodyBytes: number;
+    // (undocumented)
+    readonly status: 413;
+    // (undocumented)
+    readonly _tag: "ExposePayloadTooLargeError";
+    toJSON(): ExposePayloadTooLargeErrorBody;
+}
+
+// @public
+export type ExposePayloadTooLargeErrorBody = {
+    readonly error: 'payload_too_large';
+    readonly maxBodyBytes: number;
 };
 
 // @public
@@ -3013,6 +3032,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     auth?: (req: ExposeRequest, context: AuthContext<SentEvent<TEvents>>) => AuthResult | Promise<AuthResult>;
     triggerEvents?: TEvents;
     onRequest?: <T = unknown>(ctx: OnRequestContext<T>) => void | Promise<void>;
+    maxBodyBytes?: number;
     tracingLayer?: Layer.Layer<never>;
     networkTracer?: NetworkTracer;
     layers?: [TDeps] extends [never] ? Record<string, never> : LayerInstancesFromDeps<TDeps>;

@@ -118,7 +118,7 @@ describe('auth', () => {
 
   test('reads it once, however often it asks', async () => {
     const request = new Request('http://test/api', post(hi));
-    const text = vi.spyOn(request, 'text');
+    const read = vi.spyOn(request.body as ReadableStream, 'getReader');
     const { app, got } = await started();
     const api = app.expose(
       registerSSEStream({
@@ -132,7 +132,7 @@ describe('auth', () => {
     );
     await (await FetchEndpoint.from(api).handler()(request)).text();
     expect(got).toHaveLength(1);
-    expect(text).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   describe('a body that is wrong', () => {

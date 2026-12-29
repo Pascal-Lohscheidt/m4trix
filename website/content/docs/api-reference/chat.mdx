@@ -17,6 +17,7 @@ sidebarTitle: "Chat Endpoint and Client"
 | `whenBusy` | that of the network | What happens to a message that comes while a run goes on in the chat. By default it [waits for its turn](running-network.md#when-the-conversation-is-busy). With `'interrupt'` only a message stops the run: a decision waits. Which value fits which chat is in [A message during a turn](../guides/loop-agent.md#a-message-during-a-turn). With `'steer'`, an agent of your own has to [look into its `inbox`](../concepts/networks.md#talk-to-an-agent-at-work). `'parallel'` is not for chats: a page shows one answer at a time |
 | `idempotencyKey(event)` | for a decision `approval:<toolCallId>`, for a message the header `Idempotency-Key` | What makes two requests [the same one](io-adapters.md#send-a-request-again). So a call is decided once: whoever decides second gets the run of the first decision, whatever they said. When your function returns `undefined`, the default counts |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
+| `maxBodyBytes` | `10_000_000` | How many bytes a request may have, 10 MB by default. [Files](../guides/loop-agent.md#stream-it-to-a-browser) are sent as base64, which is a third larger. `Infinity` for no limit |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger`, `waitUntil` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |
 
@@ -39,9 +40,10 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 | 404 | `{ "error": "run_not_found" }` | Nothing to go on with or to stop, for this user |
 | 409 | `{ "error": "run_id_in_use" }` | A run with this `run` has begun or waits already, for a request with another `Idempotency-Key` or none |
 | 409 | `{ "error": "conversation_busy", "runId": … }` | A run goes on, and `whenBusy` is `'reject'`, or [100 messages wait](running-network.md#when-the-conversation-is-busy) already |
+| 413 | `{ "error": "payload_too_large", "maxBodyBytes": … }` | It is larger than `maxBodyBytes`. `createChat` gives the message back, with a [`ChatError`](#chaterror) of the kind `refused` |
 | 503 | `{ "error": "network_stopped" }` | The app is stopping |
 
-Any other error goes to your server. How large a request may be is up to your server as well: m4trix sets no limit.
+Any other error goes to your server.
 
 Servers that share a store act as one: each request may reach any of them. Only a message that waits is known to its own server alone. A `DELETE` that names its `run` stops it from every server. See [Several processes](../guides/deployment.md#several-processes).
 

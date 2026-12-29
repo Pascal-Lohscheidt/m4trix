@@ -341,6 +341,8 @@ export {
   type ExposedStream,
   ExposeNotAcceptableError,
   type ExposeNotAcceptableErrorBody,
+  ExposePayloadTooLargeError,
+  type ExposePayloadTooLargeErrorBody,
   type ExposeRequest,
   ExposeRunNotFoundError,
   type ExposeRunNotFoundErrorBody,

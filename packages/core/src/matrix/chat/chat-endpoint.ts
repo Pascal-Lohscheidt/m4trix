@@ -28,7 +28,7 @@ import {
   ExposeValidationError,
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
-import { acceptsStream, idIssues, lastEventIdOf } from '../io/request-payload.js';
+import { acceptsStream, idIssues, lastEventIdOf, pickMaxBodyBytes } from '../io/request-payload.js';
 import type { AuthContext, SentEvent } from '../io/types.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
@@ -166,9 +166,9 @@ type ChatRequest = {
  * that is allowed, and again by the next one when it failed.
  *
  * It answers 401 (or what `auth` says), 400 for a request it does not understand, 404 when there
- * is no run to go on with or to stop, and 409 for the id of a run that has begun already. Any other
- * error goes to your server, which answers it with a 500. How large a message may be, files
- * included, is up to your server too.
+ * is no run to go on with or to stop, 409 for the id of a run that has begun already, and 413 for a
+ * message that has more than `maxBodyBytes`, files included. Any other error goes to your server,
+ * which answers it with a 500.
  */
 export function chatEndpoint<TDeps extends LayerDef = never>(
   app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>),
@@ -176,6 +176,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
 ): ChatEndpoint {
   const { auth, chatId = chatInQuery, idempotencyKey, ...others } = options;
   const { heartbeat, logger, waitUntil, ...stream } = others;
+  const maxBodyBytes = pickMaxBodyBytes(stream.maxBodyBytes, 'chatEndpoint');
   const { events: only } = stream;
   const names: ReadonlyArray<string> = [
     ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
@@ -311,7 +312,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   /** A copy is read: the run reads the request itself. */
   const sentWithPost = (request: Request): AuthContext =>
     lastEventIdOf(request) === undefined
-      ? beginsWith(() => readStartEvent({ request: request.clone() }, STARTS))
+      ? beginsWith(() => readStartEvent({ request: request.clone() }, STARTS, maxBodyBytes))
       : beginsNothing;
 
   const POST = route(async ({ chat, runId }, { running, streamRun }, request) => {

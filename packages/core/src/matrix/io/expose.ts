@@ -95,6 +95,7 @@ import {
   extractPayload,
   idempotencyKeyOf,
   idIssues,
+  pickMaxBodyBytes,
   positionOf,
   signalOf,
 } from './request-payload.js';
@@ -170,10 +171,11 @@ function startEventFromPayload(
 export async function readStartEvent(
   req: ExposeRequest,
   triggerEvents: TriggerEvents,
+  maxBodyBytes: number,
 ): Promise<ReturnType<typeof startEventFromPayload>> {
   assertAskedFor(req);
-  const payload = await extractPayload(req);
-  if (triggerEvents.length > 0) await assertReadAsJson(req);
+  const payload = await extractPayload(req, maxBodyBytes);
+  if (triggerEvents.length > 0) await assertReadAsJson(req, maxBodyBytes);
   return startEventFromPayload(triggerEvents, payload);
 }
 
@@ -325,6 +327,7 @@ export function createInteractiveStream<
   // Checked once, up front: what is wrong here is a setup error, not a failed request.
   const caller = 'registerSSEStream';
   const reconnectMillis = millisOf(reconnectWindow, `${caller}: reconnectWindow`);
+  const maxBodyBytes = pickMaxBodyBytes(options.maxBodyBytes, caller);
   /** What the runs have of their own that the handle starts. */
   const settings = {
     limits: pickRunLimits(options, caller),
@@ -538,7 +541,7 @@ export function createInteractiveStream<
             'which gets the principal and the payload, and throw an ExposeAuthError there',
         );
       }
-      return readStartEvent(req, triggerEvents);
+      return readStartEvent(req, triggerEvents, maxBodyBytes);
     });
     const principal = await authorize(
       req,
@@ -552,7 +555,7 @@ export function createInteractiveStream<
     if (onRequest) assertAskedFor(req);
     const startEvent = startsRuns && !onRequest ? await readStart() : undefined;
     // What the start event was made of has been read.
-    const payload = startEvent ? {} : await extractPayload(req);
+    const payload = startEvent ? {} : await extractPayload(req, maxBodyBytes);
     const signal = signalOf(req);
 
     const program = Effect.gen(function* () {
@@ -1015,6 +1018,7 @@ export function createInteractiveStream<
   const api = {
     protocol: 'sse',
     logger,
+    maxBodyBytes,
     authorize: (req) => authorize(req, beginsNothing),
     cancel: (runId, cancelOptions) =>
       cancelRunningRun(anyNetwork, runId, cancelOptions, app?.plane),

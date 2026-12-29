@@ -128,6 +128,32 @@ export class ExposeCrossOriginError extends Error {
   }
 }
 
+/** JSON body of a 413 response for a request that is too large. */
+export type ExposePayloadTooLargeErrorBody = {
+  readonly error: 'payload_too_large';
+  readonly maxBodyBytes: number;
+};
+
+/**
+ * Thrown (by `createStream`) for a request whose body has more than `maxBodyBytes` of
+ * `registerSSEStream`. Nothing ran, and no more of it than that was read. `FetchEndpoint` and
+ * `ExpressEndpoint` answer it with a 413, also as a stop request.
+ */
+export class ExposePayloadTooLargeError extends Error {
+  readonly _tag = 'ExposePayloadTooLargeError' as const;
+  readonly status = 413 as const;
+
+  constructor(readonly maxBodyBytes: number) {
+    super(`The request has more than ${maxBodyBytes} bytes (maxBodyBytes)`);
+    this.name = 'ExposePayloadTooLargeError';
+  }
+
+  /** The response body: `{ error: 'payload_too_large', maxBodyBytes }`. */
+  toJSON(): ExposePayloadTooLargeErrorBody {
+    return { error: 'payload_too_large', maxBodyBytes: this.maxBodyBytes };
+  }
+}
+
 /** JSON body of a 406 response for a request that begins a run and accepts no stream. */
 export type ExposeNotAcceptableErrorBody = {
   readonly error: 'not_acceptable';
@@ -165,6 +191,7 @@ const REFUSALS = [
   ExposeConversationNotFoundError,
   PositionNotFoundError,
   ExposeCrossOriginError,
+  ExposePayloadTooLargeError,
   ExposeNotAcceptableError,
   RunIdInUseError,
   ConversationBusyError,
