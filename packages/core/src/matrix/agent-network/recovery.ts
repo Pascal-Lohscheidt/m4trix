@@ -545,8 +545,11 @@ export function createRecovery(own: {
   const warnOfUnknown = (tree: readonly Found[]): void => {
     const agents = new Set<string>();
     const events = new Set<string>();
-    for (const { work } of tree) {
-      for (const agentId of work.agentIds) if (!internals.agentOf(agentId)) agents.add(agentId);
+    for (const { work, data } of tree) {
+      // Those that it had, and those that are known by what they have stored.
+      for (const agentId of [...(data.agents ?? []), ...work.agentIds]) {
+        if (!internals.agentOf(agentId)) agents.add(agentId);
+      }
       for (const event of work.log) {
         const { name } = event;
         const isKnown = internals.payloads.isKnown(name) || isReservedEventName(name);

@@ -56,6 +56,11 @@ export type RunData = {
    * record is only there for who sends the event again, and is closed at once.
    */
   readonly takenBy?: string;
+  /**
+   * The agents that its process has, or the first of many. Who carries it on and lacks one says so.
+   * Absent in records of older versions.
+   */
+  readonly agents?: readonly string[];
   /** This is no run either, but says that the end of one is still to be told (see `OwedReport`). */
   readonly report?: OwedReport;
 };
@@ -91,6 +96,19 @@ type RunFacts = {
   readonly limits: ResolvedRunLimits;
   readonly timeouts: RunTimeouts;
   readonly begun: BegunRun | undefined;
+  /** The names of the agents. */
+  readonly agents: readonly string[];
+};
+
+/** How many characters of names a record has: every run writes them. */
+const NAMES_LENGTH = 400;
+const firstOf = (names: readonly string[]): readonly string[] => {
+  let left = NAMES_LENGTH;
+  const over = names.findIndex((name) => {
+    left -= name.length;
+    return left < 0;
+  });
+  return over < 0 ? names : names.slice(0, over);
 };
 
 const limitOf = (value: number): Limit => (Number.isFinite(value) ? value : null);
@@ -118,7 +136,7 @@ export function settingsIn({ limits, timeouts }: RunData): {
 }
 
 export function runDataOf(run: RunFacts): RunData {
-  const { event, principalId, until, limits, timeouts, begun } = run;
+  const { event, principalId, until, limits, timeouts, begun, agents } = run;
   const { origin, trace, isAwaited, publishesTo, tasks } = begun ?? {};
   const begunBy = trace?.parent;
   const { eventId, causationId } = event.meta;
@@ -153,6 +171,7 @@ export function runDataOf(run: RunFacts): RunData {
       within: { publishesTo: namesOf(publishesTo), tasks: namesOf(tasks) },
     }),
     ...(origin && { origin }),
+    agents: firstOf(agents),
   };
 }
 

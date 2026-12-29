@@ -179,9 +179,10 @@ describe('a run that began in another version of the app', () => {
     expect(await servers.log()).toContain('done');
     expect(next.warn.mock.calls).toEqual([
       [
-        '[m4trix] run r began in another version of this network, which had the agents "former" and ' +
-          'the events "old": what those still had to do is left out, and the run goes on without them',
-        { runId: 'r', agentIds: ['former'], events: ['old'] },
+        '[m4trix] run r began in another version of this network, which had the agents "former", ' +
+          '"old-reader" and the events "old": what those still had to do is left out, and the run goes ' +
+          'on without them',
+        { runId: 'r', agentIds: ['former', 'old-reader'], events: ['old'] },
       ],
     ]);
   });
@@ -204,6 +205,45 @@ describe('a run that began in another version of the app', () => {
     expect(next.warn.mock.calls.map(([message]) => message)).toEqual([
       expect.stringContaining(`another version of this network, which had ${left}: what those`),
     ]);
+  });
+
+  it('says so also of an agent that had stored nothing yet', async () => {
+    const servers = deployment();
+    const answer = Agent.of('answer').listensTo([Go]).emits([Done]).logic(forever);
+    const quiet = Agent.of('quiet')
+      .listensTo([Go])
+      .logic(async () => {});
+    await goneRun(servers, [answer, quiet]);
+    const next = await servers.start([quiet]);
+    await untilOver(servers, 'r');
+    expect(next.warn.mock.calls).toEqual([
+      [
+        expect.stringContaining('another version of this network, which had the agents "answer"'),
+        { runId: 'r', agentIds: ['answer'], events: [] },
+      ],
+    ]);
+  });
+
+  it('says nothing of that when the older version did not say which agents it had', async () => {
+    const store = connectionTo(
+      createInMemoryNetworkStore({ durable: true }),
+      (name, goOn, args) => {
+        const { data } = args[0] as { data?: { agents?: readonly string[] } };
+        if (name === 'runs.open') delete data?.agents;
+        return goOn();
+      },
+    );
+    const servers = deployment(store);
+    const answer = Agent.of('answer').listensTo([Go]).emits([Done]).logic(forever);
+    const quiet = Agent.of('quiet')
+      .listensTo([Go])
+      .logic(async () => {});
+    await goneRun(servers, [answer, quiet]);
+    expect((await servers.record('r'))?.data).not.toHaveProperty('agents');
+    const next = await servers.start([quiet]);
+    await untilOver(servers, 'r');
+    expect((await servers.log()).at(-1)).toBe('run.completed');
+    expect(next.warn).not.toHaveBeenCalled();
   });
 
   it('fails when an agent is still to handle an event that its schema does not read any more', async () => {

@@ -18,6 +18,7 @@ const plain = {
   limits: resolveRunLimits(),
   timeouts: {},
   begun: undefined,
+  agents: ['writer', 'editor'],
 };
 
 const channel = (name: string) => new ConfiguredChannel(ChannelName(name));
@@ -35,7 +36,16 @@ describe('what the record of a run says of it', () => {
       start: { eventId: 'e1', name: 'question' },
       limits: { maxDepth: 100, maxEvents: 1000, maxRuns: 1000, maxTokens: null, maxCostUsd: null },
       timeouts: {},
+      agents: ['writer', 'editor'],
     });
+  });
+
+  it('names as many agents as fit in some hundred bytes', () => {
+    const agents = Array.from({ length: 1_000 }, (_, i) => `agent number ${i}`);
+    const named = runDataOf({ ...plain, agents }).agents ?? [];
+    expect(named).toEqual(agents.slice(0, named.length));
+    expect(named.length).toBeGreaterThan(20);
+    expect(JSON.stringify(named).length).toBeLessThan(600);
   });
 
   it('is the same once it was JSON, limits that are none included', () => {
@@ -60,6 +70,7 @@ describe('what the record of a run says of it', () => {
         causationId: 'e0',
         tool: { name: 'research', toolCallId: 't1' },
       },
+      agents: ['writer', 'editor'],
     });
   });
 

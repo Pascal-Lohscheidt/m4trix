@@ -1940,6 +1940,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
               limits: run.limits,
               timeouts,
               begun,
+              agents: [...agents].map(({ agentId }) => agentId),
             }),
           held: resumed?.record,
           owesReport:

@@ -88,6 +88,7 @@ function createPlaces(
         limits: resolveRunLimits(),
         timeouts: {},
         begun: undefined,
+        agents: [],
       }),
       policy: 'queue',
       isAlone: false,
