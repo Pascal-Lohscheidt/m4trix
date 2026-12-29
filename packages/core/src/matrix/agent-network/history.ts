@@ -9,6 +9,7 @@ import {
   type ReadContextOptions,
   type StoredEvent,
 } from './stores/agent-network-store.js';
+import { assertNames, wantedNames } from './wanted-events.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 
@@ -130,24 +131,13 @@ export const storeKeyOf = (scope: {
 /** What `context` may be asked, before it is checked. */
 type ContextRead = ReadContextOptions & { readonly events?: ReadonlyArray<EventDef> };
 
-function assertNames(names: unknown, method: string): asserts names is readonly string[] {
-  if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) {
-    throw new Error(`${method}: names must be an array of event names, or pass the events`);
-  }
-}
-
 /** The options for the store, checked: it knows names only, so definitions become theirs. */
 function contextOptions(options: ContextRead | undefined): ReadContextOptions | undefined {
+  if (options === undefined) return undefined;
   assertReadContextOptions(options);
-  if (options?.events === undefined) return options;
+  const names = wantedNames(options, 'history.context');
   const { events, ...others } = options;
-  if (others.names !== undefined) {
-    throw new Error('history.context: pass events or names, not both');
-  }
-  if (!Array.isArray(events) || !events.every(isEventDefinition)) {
-    throw new Error('history.context: events must be an array of events (AgentNetworkEvent.of)');
-  }
-  return { ...others, names: events.map((event) => event.name) };
+  return events === undefined ? options : { ...others, names };
 }
 
 /** The names `latest` looks for: of one definition, of a list of them, or names as they are. */
@@ -161,23 +151,19 @@ function latestNames(events: unknown): readonly string[] {
   return names;
 }
 
-function assertReadContextOptions(options: ReadContextOptions | undefined): void {
-  const limit = options?.limit;
+function assertReadContextOptions({ limit, before, after }: ReadContextOptions): void {
   if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) {
     throw new Error(`history.context: limit must be a positive integer, got ${String(limit)}`);
   }
-  const before = options?.before;
   if (before !== undefined && typeof before !== 'string') {
     throw new Error('history.context: before must be a cursor string (the `before` of a page)');
   }
-  const after = options?.after;
   if (after !== undefined && typeof after !== 'string') {
     throw new Error('history.context: after must be a cursor string (the `after` of a page or of latest)');
   }
   if (after !== undefined && before !== undefined) {
     throw new Error('history.context: pass after or before, not both');
   }
-  if (options?.names !== undefined) assertNames(options.names, 'history.context');
 }
 
 type ReadRun = (run: Omit<HistoryScope, 'principalId'>) => Promise<readonly StoredEvent[]>;

@@ -49,7 +49,7 @@ const shopNetwork = LoopAgent.network(shopSupport, { store });
 export const { GET, POST, DELETE } = chatEndpoint(
   () => shopNetwork.start({ layers: { Orders: Orders.make(orders) } }),
   {
-    auth: async (request) => {
+    auth: async ({ request }) => {
       const user = await userOf(request); // your sign-in
       return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
     },

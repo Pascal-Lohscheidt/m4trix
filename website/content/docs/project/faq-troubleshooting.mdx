@@ -87,7 +87,7 @@ The run ended without the event you wait for. The message says how, and `error.c
 ### Status 400, 401 or 409
 
 - **400:** the body does not fit the schema of the event, or was not sent as JSON. `issues` in the response says where.
-- **401:** your `auth` returned `{ allowed: false }`. In `chatEndpoint` it gets the request itself: `auth: (request) => …`. In `registerSSEStream` it gets an object with the request in it: `auth: ({ request }) => …`.
+- **401:** your `auth` returned `{ allowed: false }`. It gets an object with the request in it: `auth: ({ request }) => …`.
 - **409:** `run_id_in_use` says that a run with this `runId` goes on or has ended. Every run needs an id of its own. `conversation_busy` says that another run goes on in the conversation, and `whenBusy` is `'reject'`, or [100 runs wait](../api-reference/running-network.md#when-the-conversation-is-busy) already.
 
 ## Questions

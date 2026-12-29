@@ -1,8 +1,9 @@
 import { Effect, Schema as S } from 'effect';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, expectTypeOf, test } from 'vitest';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { Proxy as ChannelProxy } from '../agent-network/channel.js';
+import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { type EventPlane, inspectRun } from '../agent-network/event-plane.js';
 import { ReservedEventNameError } from '../agent-network/run-lifecycle.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
@@ -16,12 +17,53 @@ import {
 
 describe('proxy consumer', () => {
   test('registerSSEStream creates an sse consumer', () => {
-    const consumer = registerSSEStream({ channel: 'client', events: ['message'] });
+    const Message = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
+    const consumer = registerSSEStream({ channel: 'client', events: [Message] });
 
     expect(consumer).toMatchObject({
       _tag: 'BuiltinProxyConsumer',
       kind: 'sse',
-      options: { channel: 'client', events: ['message'] },
+      options: { channel: 'client', events: [Message] },
+    });
+  });
+
+  describe('which events are streamed', () => {
+    const Message = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
+    const network = AgentNetwork.setup(({ createChannel, proxy }) => {
+      createChannel('client').proxy(proxy.sse());
+    });
+    const expose = (options: object) => () => network.expose(registerSSEStream(options as never));
+
+    test.each([
+      ['neither', {}],
+      ['definitions', { events: [Message] }],
+      ['a definition of the runtime', { events: [ChildRunEnded, Message] }],
+      ['names', { names: ['message'] }],
+    ])('takes %s', (_what, options) => {
+      expect(expose(options)).not.toThrow();
+    });
+
+    test.each([
+      ['both', { events: [Message], names: ['message'] }, 'pass events or names, not both'],
+      [
+        'names as events',
+        { events: ['message'] },
+        'events must be an array of events (AgentNetworkEvent.of). For names there is `names`',
+      ],
+      ['one definition alone', { events: Message }, 'events must be an array of events'],
+      ['definitions as names', { names: [Message] }, 'names must be an array of event names'],
+      ['one name alone', { names: 'message' }, 'names must be an array of event names'],
+    ])('refuses %s, and says what is wrong', (_what, options, message) => {
+      expect(expose(options)).toThrow(`registerSSEStream: ${message}`);
+    });
+
+    test('types', () => {
+      type Options = NonNullable<Parameters<typeof registerSSEStream>[0]>;
+      expectTypeOf<ReadonlyArray<typeof Message | typeof ChildRunEnded>>().toExtend<
+        NonNullable<Options['events']>
+      >();
+      expectTypeOf<readonly string[]>().toExtend<NonNullable<Options['names']>>();
+      expectTypeOf<string[]>().not.toExtend<NonNullable<Options['events']>>();
     });
   });
 

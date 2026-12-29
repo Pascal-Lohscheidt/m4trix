@@ -58,6 +58,7 @@ import {
 } from '../agent-network/start-once.js';
 import { NonJsonPayloadError } from '../agent-network/stored-payload.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import { wantedNames } from '../agent-network/wanted-events.js';
 import { pickWhenBusy, type WhenBusy } from '../agent-network/when-busy.js';
 import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
@@ -328,6 +329,7 @@ export function createInteractiveStream<
   const caller = 'registerSSEStream';
   const reconnectMillis = millisOf(reconnectWindow, `${caller}: reconnectWindow`);
   const maxBodyBytes = pickMaxBodyBytes(options.maxBodyBytes, caller);
+  const only = wantedNames(options, caller);
   /** What the runs have of their own that the handle starts. */
   const settings = {
     limits: pickRunLimits(options, caller),
@@ -384,7 +386,7 @@ export function createInteractiveStream<
   });
 
   const isWanted = ({ name }: Pick<Envelope, 'name'>): boolean =>
-    !options.events?.length || options.events.includes(name);
+    !only?.length || only.includes(name);
   const channelDef = network.getChannels().get(channel);
   /** Whether streams have the event, by the `channels` it was published to (see `StoredEvent`). */
   const carries = (event: Pick<StoredEvent, 'name' | 'meta' | 'channels'>): boolean => {

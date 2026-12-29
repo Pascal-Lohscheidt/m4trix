@@ -18,7 +18,7 @@ const api = network.expose(
     channel: 'client',
     triggerEvents: [Question],
     children: true,
-    events: ['page-read', 'answer'],
+    events: [PageRead, Answer],
   }),
 );
 export const POST = FetchEndpoint.from(api).handler();

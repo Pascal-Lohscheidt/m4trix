@@ -260,7 +260,7 @@ describe('chatEndpoint, with messages that wait', () => {
     expect(inShort((await load()).messages)).toEqual(['user: First', 'user: Second (waits)']);
     await decided.body?.cancel();
 
-    const without = await serveWithLine(['Second'], { events: [AssistantMessage.name] });
+    const without = await serveWithLine(['Second'], { events: [AssistantMessage] });
     expect(await without.load()).toMatchObject({ messages: [] });
   });
 

@@ -48,7 +48,7 @@ function shopOn(store: AgentNetworkStore) {
     const app = await LoopAgent.network(agent, { store, name }).start();
     apps.push(app);
     const endpoint = chatEndpoint(app, {
-      auth: (request) => ({
+      auth: ({ request }) => ({
         allowed: true,
         principal: { id: request.headers.get('x-user') ?? 'ada' },
       }),

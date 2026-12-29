@@ -11,6 +11,7 @@ import {
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import { wantedNames } from '../agent-network/wanted-events.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
 import { CANCELLED_BODY } from '../io/adapters/cancel-request.js';
@@ -30,7 +31,7 @@ import {
 } from '../io/expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-consumer.js';
 import { acceptsStream, idIssues, lastEventIdOf, pickMaxBodyBytes } from '../io/request-payload.js';
-import type { AuthContext, SentEvent } from '../io/types.js';
+import type { AuthContext, ExposeRequest, SentEvent } from '../io/types.js';
 import { resolveLogger } from '../logger.js';
 import { assertPrincipal, type Principal } from '../principal.js';
 import {
@@ -78,11 +79,12 @@ export type ChatEndpointOptions = Omit<
      *
      * Without `auth` all chats are everybody's: whoever knows the id of one can do all of that.
      *
-     * To let only some decide, ask what is sent: `await event()` is the `UserMessage` or the
-     * `ApprovalDecided`, and `undefined` for a request that loads, goes on or stops.
+     * To let only some decide, ask what is sent: `({ request }, { event }) => …`, where
+     * `await event()` is the `UserMessage` or the `ApprovalDecided`, and `undefined` for a request
+     * that loads, goes on or stops. The same function can be the `auth` of `registerSSEStream`.
      */
     auth?: (
-      request: Request,
+      about: ExposeRequest & { readonly request: Request },
       context: AuthContext<Sent>,
     ) => ChatAuthResult | Promise<ChatAuthResult>;
     /**
@@ -156,7 +158,7 @@ type ChatRequest = {
  * export const { GET, POST, DELETE } = chatEndpoint(
  *   () => LoopAgent.network(support, { store }).start(),
  *   {
- *     auth: async (request) => {
+ *     auth: async ({ request }) => {
  *       const user = await userOf(request);
  *       return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
  *     },
@@ -179,7 +181,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   const { auth, chatId = chatInQuery, idempotencyKey, ...others } = options;
   const { heartbeat, logger, waitUntil, ...stream } = others;
   const maxBodyBytes = pickMaxBodyBytes(stream.maxBodyBytes, 'chatEndpoint');
-  const { events: only } = stream;
+  const only = wantedNames(stream, 'chatEndpoint');
   const names: ReadonlyArray<string> = [
     ...Object.values(ChatEventName).filter((name) => !only?.length || only.includes(name)),
     ...Object.values(RunEndName),
@@ -239,7 +241,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
   const allow = async (request: Request, sent: AuthContext): Promise<ChatRequest> => {
     let principal: Principal | undefined;
     if (auth) {
-      const result = await auth(request, sent as Parameters<typeof auth>[1]);
+      const result = await auth({ request }, sent as Parameters<typeof auth>[1]);
       if (!result.allowed) {
         throw new ExposeAuthError(result.message ?? 'Unauthorized', result.status ?? 401);
       }

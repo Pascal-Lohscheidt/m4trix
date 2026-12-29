@@ -8,18 +8,18 @@ A client says which conversation it is in. It must not be able to say whose. So 
 
 ## Name the user
 
-For a [chat](loop-agent.md#stream-it-to-a-browser), `auth` is an option of `chatEndpoint`. It gets the request:
+For a [chat](loop-agent.md#stream-it-to-a-browser), `auth` is an option of `chatEndpoint`:
 
 <Snippet file="guides/auth/chat.ts" region="auth" title="app/api/chat/route.ts" />
 
-For a network of your own, it is an option of `registerSSEStream`. **It gets an object with the request in it,** because Express has another kind of request:
+For a network of your own, it is an option of `registerSSEStream`. One function can do for both:
 
 <Snippet file="guides/auth/route.ts" region="auth" title="app/api/ask/route.ts" />
 
 - **Take the principal from something the client cannot forge:** a verified session or token, not a header such as `x-user-id`.
 - **`id`** must be a non-empty string; otherwise the request fails. All other fields are yours.
 - **When `auth` refuses,** the response has your `status` (401 by default) and your `message` as text. No run starts, and the payload is not looked at.
-- **In `registerSSEStream`,** `auth` gets the `request` with `FetchEndpoint`, or `req` and `res` with `ExpressEndpoint`, and the `contextId` and `runId` that your `requestTo…` functions made of it.
+- **What `auth` gets** is an object. The `request` is in it, in a chat always. In `registerSSEStream` it is there with `FetchEndpoint`; with `ExpressEndpoint` it is `req` and `res` instead. There it also has the `contextId` and `runId` that your `requestTo…` functions made of it.
 - **To let only some send an event,** ask which one it is: [What is sent](../api-reference/io-adapters.md#what-is-sent).
 - **An open stream is not checked again,** also when the user has logged out meanwhile. The stream of a whole chat can be open for days: [Ask `auth` again](../api-reference/io-adapters.md#ask-auth-again).
 - **A cookie also comes with requests that other sites make,** and when a user opens a link. m4trix refuses those that could start a run: [Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin).

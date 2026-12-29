@@ -181,7 +181,7 @@ describe('a run that waits, begun by a request that accepts only JSON', () => {
 
 describe('who follows a conversation', () => {
   test('sees where its runs stand in line, also with `events`, and how those end that never begin', async () => {
-    const talk = await open({ events: [Said.name] });
+    const talk = await open({ events: [Said] });
     const early = talk.follow();
     await vi.waitFor(() => expect(early.status()).toBe(200));
     talk.send('2');

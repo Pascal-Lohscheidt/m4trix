@@ -542,7 +542,7 @@ describe.each([
 
   test('has what the handle lets through: its events, its messages', async () => {
     const { api } = await start({
-      events: ['answer'],
+      events: [Answer],
       errorMessage: ({ message }) => `Sorry: ${message.length}`,
     });
     const client = await serve(api);

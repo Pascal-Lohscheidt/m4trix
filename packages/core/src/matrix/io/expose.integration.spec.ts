@@ -782,7 +782,7 @@ describe('expose integration', () => {
           registerSSEStream({
             reconnectWindow: 0,
             channel: 'client',
-            events: ['b'],
+            events: [bEvt],
             onRequest: ({ emitStartEvent, req, payload }) =>
               emitStartEvent({
                 contextId: req.contextId ?? crypto.randomUUID(),

@@ -1061,7 +1061,7 @@ describe('createChat', () => {
     const chats: string[] = [];
     const server = await open([{ text: 'Hel', waitFor: new Promise(() => {}) }], {
       chatId: (request) => new URL(request.url).pathname.split('/')[3],
-      auth: (request) => {
+      auth: ({ request }) => {
         chats.push(`${request.method} ${new URL(request.url).pathname}`);
         return request.headers.get('authorization') === 'Bearer 1'
           ? { allowed: true, principal: { id: 'ada' } }

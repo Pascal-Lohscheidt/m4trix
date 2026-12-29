@@ -2,7 +2,7 @@ import { afterEach, describe, expect, expectTypeOf, onTestFinished, test, vi } f
 import { ConversationBusyError } from '../agent-network/run-errors.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
-import { createTalk, say } from '../agent-network/when-busy.spec-helper.js';
+import { createTalk, Said, say } from '../agent-network/when-busy.spec-helper.js';
 import { sseEventId } from './expose.js';
 import type { Page } from './page.spec-helper.js';
 import {
@@ -129,7 +129,7 @@ describe.each(
   });
 
   test('says that it waits on every stream of it, also one that is for some events only', async () => {
-    const talk = await withFirst({ events: ['said'] });
+    const talk = await withFirst({ events: [Said] });
     const second = talk.send('2');
     await vi.waitFor(() => expect(second.names()).toEqual(['m4trix:run.queued']));
     talk.releaseAll();

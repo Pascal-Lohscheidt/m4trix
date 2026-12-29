@@ -206,10 +206,10 @@ The client gets what is published on its channel, so the simplest way is not to 
 
 An agent that emits something else has to have another channel for it, and `AgentNetwork.setup` checks that. (See [Channels](../concepts/channels.md#what-a-channel-carries).)
 
-For one route only, use `events` of the stream. It takes the names, and only filters:
+For one route only, use `events` of the stream. It only filters:
 
 ```ts
-registerSSEStream({ triggerEvents: [Question], events: ['answer'] });
+registerSSEStream({ triggerEvents: [Question], events: [Answer] });
 ```
 
 The `m4trix:run.*` event at the end of the stream always comes through.

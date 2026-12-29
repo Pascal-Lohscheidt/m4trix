@@ -9,7 +9,7 @@ declare function userOf(
 import { chatEndpoint } from '@m4trix/core';
 
 export const { GET, POST, DELETE } = chatEndpoint(start, {
-  auth: async (request, { event }) => {
+  auth: async ({ request }, { event }) => {
     const user = await userOf(request); // your sign-in
     if (!user) return { allowed: false };
 

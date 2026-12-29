@@ -12,7 +12,7 @@ import { chatEndpoint, LoopAgent } from '@m4trix/core';
 const network = LoopAgent.network(LoopAgent.of('support', { model }));
 
 export const { GET, POST, DELETE } = chatEndpoint(() => network.start(), {
-  auth: async (request) => {
+  auth: async ({ request }) => {
     const session = await getSession(request);
     if (!session) return { allowed: false, status: 401, message: 'Sign in first' };
     // `id` decides whose chats these are; the rest is for your tools.

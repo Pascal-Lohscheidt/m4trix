@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { storeKeyOf } from '../agent-network/history.js';
-import { createTalk, say } from '../agent-network/when-busy.spec-helper.js';
+import { createTalk, Said, say } from '../agent-network/when-busy.spec-helper.js';
 import type { Page } from './page.spec-helper.js';
 import type { SseProxyConsumerOptions } from './proxy-consumer.js';
 import { cleanUp, worlds, worldsAndProcesses } from './worlds.spec-helper.js';
@@ -232,7 +232,7 @@ describe.each(worldsAndProcesses)('%s: a request that steers', (_name, open, opt
   });
 
   test('has only what its options let through', async () => {
-    const talk = await withFirst({ events: ['said'] });
+    const talk = await withFirst({ events: [Said] });
     const second = await talk.steer('2');
     talk.releaseAll();
     await second.done;

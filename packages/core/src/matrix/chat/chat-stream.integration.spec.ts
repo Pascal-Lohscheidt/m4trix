@@ -13,6 +13,7 @@ import type { AcceptedRun } from '../io/types.js';
 import { applyChatEvent } from './apply-chat-event.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
+import { AssistantMessage } from './events.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
 import type { StoredChat } from './stored-chat.js';
 import { answersOnCue, gate, refunds, supportChat } from './support-chat.spec-helper.js';
@@ -264,7 +265,7 @@ describe('the stream of a chat', () => {
 
   test('is only for those who may read the chat', async () => {
     const { fetch, follow, send, load } = await serve(['One.', 'Two.'], {
-      auth: (request) => {
+      auth: ({ request }) => {
         const user = request.headers.get('x-user');
         return user ? { allowed: true, principal: { id: user } } : { allowed: false };
       },
@@ -288,7 +289,7 @@ describe('the stream of a chat', () => {
 
   test('says nothing of messages that the endpoint does not show', async () => {
     const { script, answer } = answersOnCue();
-    const { follow, send, load } = await serve(script, { events: ['chat.assistant-message'] });
+    const { follow, send, load } = await serve(script, { events: [AssistantMessage] });
     await send(userMessage('First'), 'r1');
     await send(userMessage('Second'), 'r2');
     const page = await follow({ lastEventId: '42//' });

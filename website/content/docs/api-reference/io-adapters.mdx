@@ -29,7 +29,8 @@ All are optional.
 | `triggerEvents` | | Events a request may start a run with, see [Request validation](#request-validation) |
 | `auth` | everybody | Who may come in, see [Auth](#auth) |
 | `onRequest` | | Makes the first event yourself, see [below](#onrequest) |
-| `events` | all | Names of events to send, when it should not be all of the channel. How the run ended is always sent |
+| `events` | all | The events to send, when it should not be all of the channel: `[Answer, ChildRunEnded]`. How the run ended is always sent |
+| `names` | | The same by name, for events you have no definition of: `['answer']`. Not together with `events` |
 | `children` | `false` | Also the events of the [runs that agents begin](#child-runs) in the run, as far as they are published to this channel |
 | `reconnectWindow` | `'30 seconds'` | How long a run goes on when nobody reads it or [follows its conversation](#conversationhandler), see [Resuming](#resuming-a-stream-last-event-id). `0` ends it with its last reader, `Infinity` lets it finish without one |
 | `whenBusy` | that of the network | What happens to a request while another run goes on in its conversation: [it waits](running-network.md#when-the-conversation-is-busy), unless you say otherwise. The stream of a run that waits opens at once |

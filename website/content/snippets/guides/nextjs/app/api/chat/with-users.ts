@@ -14,7 +14,7 @@ async function start() {
 }
 
 export const { GET, POST, DELETE } = chatEndpoint(start, {
-  auth: async (request) => {
+  auth: async ({ request }) => {
     const user = await userOf(request);
     return user ? { allowed: true, principal: { id: user.id } } : { allowed: false };
   },

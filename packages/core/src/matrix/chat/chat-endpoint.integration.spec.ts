@@ -8,13 +8,21 @@ import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { DependencyLayer } from '../dependency-layer.js';
-import type { FetchHandler } from '../io/adapters/fetch-endpoint.js';
+import { FetchEndpoint, type FetchHandler } from '../io/adapters/fetch-endpoint.js';
 import { sseEventId } from '../io/expose.js';
+import { registerSSEStream } from '../io/proxy-consumer.js';
+import type { AuthContext, ExposeRequest } from '../io/types.js';
 import { LoopAgent } from '../loop-agent/loop-agent.js';
 import { type SubAgentTool, subAgentTool } from '../loop-agent/sub-agent-tool.js';
 import type { Principal } from '../principal.js';
-import { type ChatEndpoint, type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
+import {
+  type ChatAuthResult,
+  type ChatEndpoint,
+  type ChatEndpointOptions,
+  chatEndpoint,
+} from './chat-endpoint.js';
 import type { ChatToolPart } from './chat-message.js';
+import { AssistantMessage, UserMessage } from './events.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
 import { sseParser } from './sse-parser.js';
 import type { StoredChat } from './stored-chat.js';
@@ -81,7 +89,7 @@ function asking(endpoint: ChatEndpoint) {
 
 type Asked = ReturnType<typeof asking>;
 
-const auth: ChatEndpointOptions['auth'] = (request) => {
+const auth: ChatEndpointOptions['auth'] = ({ request }) => {
   const user = request.headers.get('x-user');
   return user ? { allowed: true, principal: { id: user } } : { allowed: false };
 };
@@ -393,8 +401,26 @@ describe('chatEndpoint', () => {
       const denied = await ask('GET', { tag });
       expect(denied.status).toBe(401);
 
-      const few = asking(chatEndpoint(app, { auth, events: ['chat.user-message'] }));
+      const few = asking(chatEndpoint(app, { auth, events: [UserMessage] }));
       expect((await few.ask('GET', { user: 'ada', tag })).status).toBe(200);
+    });
+
+    test('of an endpoint that names the same events is taken for it', async () => {
+      const { send, app } = await serve(['Hello.'], { auth });
+      await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      const byName = asking(chatEndpoint(app, { auth, names: ['chat.user-message'] }));
+      const byEvent = asking(chatEndpoint(app, { auth, events: [UserMessage] }));
+      const tag = await tagOf(byName.ask('GET', { user: 'ada' }));
+      expect((await byEvent.ask('GET', { user: 'ada', tag })).status).toBe(304);
+      expect(texts(await byName.load({ user: 'ada' }))).toEqual([['user', 'Hi']]);
+    });
+
+    test('refuses names where definitions belong, at once', async () => {
+      const { app } = await serve([]);
+      const wrong = { events: ['chat.user-message'] } as unknown as ChatEndpointOptions;
+      expect(() => chatEndpoint(app, wrong)).toThrow('chatEndpoint: events must be an array of');
+      const both = { events: [UserMessage], names: ['chat.user-message'] };
+      expect(() => chatEndpoint(app, both)).toThrow('chatEndpoint: pass events or names, not both');
     });
   });
 
@@ -591,7 +617,7 @@ describe('chatEndpoint', () => {
       const { ask, load, send, refunded } = await serve(
         [{ toolCalls: [refunds(10)] }, { text: 'Done.', waitFor: opened }],
         {
-          auth: async (request, { event }) => {
+          auth: async ({ request }, { event }) => {
             const sent = await event();
             asked.push(sent);
             const isManager = request.headers.get('x-user') === 'manager';
@@ -631,7 +657,7 @@ describe('chatEndpoint', () => {
     test('is told when what is sent is wrong, if it asks', async () => {
       const read = vi.fn();
       const { send, load, endpoint } = await serve([], {
-        auth: async (request, { event }) => {
+        auth: async ({ request }, { event }) => {
           if (!request.headers.get('x-user')) return { allowed: false };
           read(await event());
           return { allowed: true, principal: { id: 'shop' } };
@@ -684,7 +710,7 @@ describe('chatEndpoint', () => {
         };
         const { opened, open } = gate();
         const { ask, send, load } = await serve([{ text: 'Ok.', waitFor: opened }, 'Hi.', 'Yes.'], {
-          auth: (request) => {
+          auth: ({ request }) => {
             const id = request.headers.get('x-user') ?? '';
             return request.method !== 'DELETE' && isTooMany(id)
               ? { allowed: false, status: 429, message: 'Too many requests' }
@@ -715,7 +741,7 @@ describe('chatEndpoint', () => {
 
     test('knows the events of a chat by their types', () => {
       const options: ChatEndpointOptions = {
-        auth: async (_request, { event }) => {
+        auth: async (_about, { event }) => {
           const sent = await event();
           expectTypeOf(sent?.name).toEqualTypeOf<
             'chat.user-message' | 'chat.approval-decided' | undefined
@@ -727,6 +753,40 @@ describe('chatEndpoint', () => {
         },
       };
       expect(options).toBeDefined();
+      type About = Parameters<NonNullable<ChatEndpointOptions['auth']>>[0];
+      expectTypeOf<About['request']>().toEqualTypeOf<Request>();
+    });
+
+    test('can guard a route of your own as well', async () => {
+      const guard = async (
+        { request }: ExposeRequest,
+        { event }: AuthContext,
+      ): Promise<ChatAuthResult> => {
+        const user = request?.headers.get('x-user');
+        return user && (await event())?.name !== 'chat.approval-decided'
+          ? { allowed: true, principal: { id: user } }
+          : { allowed: false };
+      };
+      const { app, ask, send, load } = await serve(['Hello.'], { auth: guard });
+      expect((await ask('GET')).status).toBe(401);
+      await eventsOf(await send(userMessage('Hi'), { user: 'ada' }));
+      expect((await send(approvalDecided('call', true), { user: 'ada' })).status).toBe(401);
+      expect(texts(await load({ user: 'ada' }))).toHaveLength(2);
+
+      const exposed = app.expose(registerSSEStream({ auth: guard, triggerEvents: [UserMessage] }));
+      const POST = FetchEndpoint.from(exposed).handler();
+      const post = (headers: Record<string, string>) =>
+        POST(
+          new Request('http://test/route', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body: JSON.stringify({ text: 'Hi' }),
+          }),
+        );
+      expect((await post({})).status).toBe(401);
+      const allowed = await post({ 'x-user': 'ada' });
+      expect(allowed.status).toBe(200);
+      await allowed.body?.cancel();
     });
 
     test('has to say who it is: nobody shares the chats of everybody by accident', async () => {
@@ -826,7 +886,7 @@ describe('chatEndpoint', () => {
     });
 
     test('events that are not streamed are not in the chat either', async () => {
-      const events = ['chat.user-message', 'chat.assistant-message'];
+      const events = [UserMessage, AssistantMessage];
       const { send, load } = await serve([{ toolCalls: [refunds(10)] }], { events });
       expect((await eventsOf(await send(userMessage('Hi')))).names).toEqual([
         'chat.user-message',

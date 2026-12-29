@@ -117,7 +117,7 @@ describe('DELETE of chatEndpoint', () => {
 
   test('is only for those whose chat it is', async () => {
     const { line, chat, ends, untilStatus } = await open([begins('cats'), 'Wait.'], {
-      auth: (request) => {
+      auth: ({ request }) => {
         const user = request.headers.get('x-user') ?? 'ann';
         return { allowed: true, principal: { id: user } };
       },
@@ -294,7 +294,7 @@ describe('chat.stop({ toolCallId })', () => {
 
 test('the events of the endpoint may leave the end of a task out', async () => {
   const { chat, untilStatus, finish, loaded } = await open([begins('cats'), 'Wait.'], {
-    events: Object.values(ChatEventName).filter((name) => name !== ChatEventName.taskFinished),
+    names: Object.values(ChatEventName).filter((name) => name !== ChatEventName.taskFinished),
   });
   await chat.send('Cats?');
   await untilStatus('ready');

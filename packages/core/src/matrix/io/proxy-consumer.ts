@@ -1,7 +1,11 @@
 import { Effect, type Layer, Result, Schema as S } from 'effect';
 import type * as Duration from 'effect/Duration';
 import type { AgentNetwork } from '../agent-network/agent-network.js';
-import { type EventMeta, EventMetaSchema } from '../agent-network/agent-network-event.js';
+import {
+  type AgentNetworkEventDef,
+  type EventMeta,
+  EventMetaSchema,
+} from '../agent-network/agent-network-event.js';
 import {
   Proxy as ChannelProxy,
   channelHasProxy,
@@ -63,10 +67,12 @@ export type SseProxyConsumerOptions<
    */
   channel?: ChannelNameType | string;
   /**
-   * Names of the only events to stream; without any, all of the channel. The run's own end
-   * (`m4trix:run.*`) always comes too.
+   * The only events to stream; without any, all of the channel. How the run itself ended
+   * (`m4trix:run.*`) always comes too. Not together with `names`.
    */
-  events?: string[];
+  events?: ReadonlyArray<AgentNetworkEventDef<string, S.Constraint>>;
+  /** The same by their names, for events you have no definition of. A wrong one matches nothing. */
+  names?: ReadonlyArray<string>;
   /**
    * Stream the events of the runs begun in the run as well (`ctx.run`, `ctx.start`), and of those
    * begun in them. Tell them apart by `meta.runId`; `meta.parentRunId` says which run began one.

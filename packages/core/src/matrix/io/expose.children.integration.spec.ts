@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
+import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import type { Envelope, RunMeta } from '../agent-network/event-plane.js';
 import { storeKeyOf } from '../agent-network/history.js';
 import { RunEndedError } from '../agent-network/run-errors.js';
@@ -308,14 +309,27 @@ describe('streams of a run that begins runs', () => {
     expect(labelsOf(seen)).toEqual(children ? WHOLE_TREE : own);
   });
 
-  test('only carry the `events` asked for, and always the end of the run itself', async () => {
+  test.each([
+    ['events', { events: [Report, Done] }],
+    ['names', { names: ['report', 'done'] }],
+  ])('only carry the `%s` asked for, and always the end of the run itself', async (_what, only) => {
     const { network, report } = createNetwork();
     report.open();
-    const api = await exposeOn('an app', network, { children: true, events: ['report', 'done'] });
+    const api = await exposeOn('an app', network, { children: true, ...only });
     const seen: Seen[] = [];
     await api.createStream(post('cats', 'r'), reading(seen));
 
     expect(seen.map(({ event }) => event.name)).toEqual(['report', 'done', completed]);
+  });
+
+  test('can tell how the child runs ended, and leave out that they began', async () => {
+    const { network, report } = createNetwork();
+    report.open();
+    const api = await exposeOn('an app', network, { events: [ChildRunEnded, Done] });
+    const seen: Seen[] = [];
+    await api.createStream(post('cats', 'r'), reading(seen));
+
+    expect(seen.map(({ event }) => event.name)).toEqual([ChildRunEnded.name, 'done', completed]);
   });
 });
 

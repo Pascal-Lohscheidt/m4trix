@@ -24,7 +24,7 @@ function isTooMany(userId: string): boolean {
 }
 
 export const { GET, POST, DELETE } = chatEndpoint(() => network.start(), {
-  auth: async (request) => {
+  auth: async ({ request }) => {
     const session = await getSession(request);
     if (!session) return { allowed: false, status: 401, message: 'Sign in first' };
     // The stop button always works.
