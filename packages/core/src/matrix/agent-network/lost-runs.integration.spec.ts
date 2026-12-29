@@ -431,6 +431,30 @@ describe('a run whose conversation is deleted while it goes on', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('says nothing in a new run that has its id, wherever that is', async () => {
+    const shared = sharedStore();
+    const [worker, next] = [stubbornWorker(), stubbornWorker()];
+    const one = await startProcess(shared, worker.logic);
+    const other = await startProcess(shared, next.logic);
+    const same = { contextId, runId: 'r', idempotencyKey: 'k' };
+    const run = await one.app.start(Go.make({}), same);
+    await vi.waitFor(async () => expect(await shared.stored()).toEqual(['go', 'step']));
+    await shared.store.deleteContext?.(key);
+    const now = await other.app.start(Go.make({}), same);
+    await vi.waitFor(async () => expect(await shared.stored()).toEqual(['go', 'step']));
+
+    worker.goOn();
+    expect(await soon(run.outcome())).toEqual({
+      status: 'cancelled',
+      payload: { reason: 'deleted' },
+    });
+    expect(await shared.stored()).toEqual(['go', 'step']);
+    next.goOn();
+    expect(await soon(now.outcome())).toMatchObject({ status: 'completed' });
+    expect((await shared.stored()).at(-1)).toBe('m4trix:run.completed');
+    for (const { error } of [one, other]) expect(error).not.toHaveBeenCalled();
+  });
+
   it('is the only one that ends when it was begun in another conversation', async () => {
     const shared = sharedStore();
     const door = createDoor();

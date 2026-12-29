@@ -12,7 +12,7 @@ import {
   type PostgresStoreAge,
   type PostgresStoreOptions,
 } from './postgres-store.js';
-import type { OpenRun, RunLedger } from './run-ledger.js';
+import type { OpenRun, RunLedger, RunRecord } from './run-ledger.js';
 import { runStoreContract } from './store-contract.js';
 
 /**
@@ -194,9 +194,9 @@ describe('createPostgresStore on PGlite', () => {
 
       expect(await store.purge({ olderThan: '1 day' })).toBe(0);
       const claim = { owner: 'process-2', leaseMs: 60_000, group: run.group, limit: 1 };
-      expect(await store.runs.claim(claim)).toHaveLength(1);
+      const [claimed] = await store.runs.claim(claim);
 
-      await store.runs.close({ ...run, epoch: 2 });
+      await store.runs.close(claimed as RunRecord);
       // Ending the run was the last thing that happened there.
       expect(await store.purge({ olderThan: '1 day' })).toBe(0);
       await age(table, 2);

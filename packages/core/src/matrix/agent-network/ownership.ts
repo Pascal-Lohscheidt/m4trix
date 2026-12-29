@@ -22,7 +22,7 @@ export type OwnedRun = RunRef & Pick<RunRecord, 'data'>;
  * With an `epoch` it is only the run as this process had it then: one that it had lost may be its own
  * again.
  */
-type RunId = Omit<OwnedRun, 'epoch'> & Partial<Pick<OwnedRun, 'epoch'>>;
+type RunId = Pick<OwnedRun, 'key' | 'runId' | 'data'> & Partial<Pick<OwnedRun, 'epoch'>>;
 
 /**
  * Gets what other processes have sent to a run of this one: each message once, in their order. Until
@@ -42,6 +42,8 @@ export type OnMessage = (
  * what it has lost when it was silent for too long.
  */
 export type Ownership = {
+  /** What the ledger knows them by. */
+  readonly owner: () => string;
   /** `onLost` is called when another process has the run: this one was silent for too long. */
   readonly open: (run: NewRun, onLost: () => void, onMessage?: OnMessage) => Promise<OpenRunResult>;
   /** Resolves with the messages that nobody has dealt with, and nobody else gets any more. */
@@ -393,6 +395,8 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   };
 
   return {
+    owner,
+
     open: async (run, onLost, onMessage) => {
       // From now on it is no stray.
       entryOf(run);

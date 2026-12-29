@@ -1,23 +1,32 @@
 import type { AgentNetworkStoreKey, StoredEvent } from './agent-network-store.js';
 
 /**
- * A run as its owner writes to it: where it lives, and the epoch in which the writer got it (from
- * `open`, `claim` or `owned`). Every claim of a run raises its epoch by one, so a process that
- * lost the run still holds the old epoch and is refused. A `RunRecord` is a `RunRef` too.
+ * A run as its owner writes to it: where it lives, who writes, and the epoch in which the writer got
+ * it (from `open`, `claim` or `owned`). Every claim of a run raises its epoch by one, so a process
+ * that lost the run still holds the old epoch and is refused. A `RunRecord` is a `RunRef` too.
  */
 export type RunRef = {
   readonly key: AgentNetworkStoreKey;
   readonly runId: string;
   /** 1 when the run is opened, one more with every claim. */
   readonly epoch: number;
+  /**
+   * The process that has the run, or had it when it was closed. The epoch alone does not say so: when
+   * a conversation is deleted, another process may open a run with the same id, in epoch 1 again.
+   */
+  readonly owner: string;
 };
 
 /**
  * The condition of a guarded `append`: the event is only written while the run `runId` of that
- * conversation is open and, with `epoch`, still in that epoch. Without `epoch` it fits writers
+ * conversation is open and, with `epoch` and `owner`, still theirs. Without them it fits writers
  * that do not own the run, e.g. another process that hands it a message.
  */
-export type RunGuard = { readonly runId: string; readonly epoch?: number };
+export type RunGuard = {
+  readonly runId: string;
+  readonly epoch?: number;
+  readonly owner?: string;
+};
 
 /** What the ledger knows about a run, open or closed. Plain JSON. */
 export type RunRecord = RunRef & {
@@ -25,8 +34,6 @@ export type RunRecord = RunRef & {
   readonly open: boolean;
   /** The network the run belongs to (see `OpenRun.group`). */
   readonly group: string;
-  /** The process that has the run, or had it when it was closed. */
-  readonly owner: string;
   /**
    * The run is open, but its owner's lease ran out or was released: nobody works on it until a
    * process of its group claims it. As of the moment of the answer, by the store's clock.
@@ -62,10 +69,7 @@ export type RunSlot = 'exclusive' | 'shared' | 'none';
 export type OpenRun = {
   /** The conversation the run belongs to. */
   readonly key: AgentNetworkStoreKey;
-  /**
-   * Names the run within its namespace, whatever the conversation. Use an id once: also after its
-   * conversation was deleted, a second run with the id could be written to by the first one.
-   */
+  /** Names the run within its namespace, whatever the conversation, for as long as that is there. */
   readonly runId: string;
   /**
    * The run's first event, appended to the conversation in the same step. Left out for a run that
@@ -96,8 +100,8 @@ export type OpenRun = {
   readonly idempotencyKey?: string;
   /**
    * For a child run: the run it is started from, as its owner holds it, in the same namespace (the
-   * conversation may be another one). The child is only opened while the parent is open in that
-   * epoch, else `open` rejects with `RunFencedError`; otherwise a process that lost the parent
+   * conversation may be another one). The child is only opened while the parent is still that
+   * owner's, else `open` rejects with `RunFencedError`; otherwise a process that lost the parent
    * could still start work under it.
    */
   readonly parent?: RunRef;
@@ -158,8 +162,8 @@ export type CloseRun = {
  *
  * - **Each method is one atomic step**, also against every other call from any process: callers
  *   see it done or not done, never halfway.
- * - **One writer.** A run has one owner. After a claim, everything the former owner writes as the
- *   run's owner is refused with `RunFencedError`: `append` (guarded), `close`, `note`, and `open`
+ * - **One writer.** A run has one owner. After a claim, or when another process has opened a run
+ *   with its id, everything the former owner writes as the run's owner is refused with `RunFencedError`: `append` (guarded), `close`, `note`, and `open`
  *   of a child run; its acknowledgements are ignored. The runtime does not notice in time that it
  *   lost a run (a paused process does not know it was paused), so the store has to.
  * - **Every call may be repeated.** A caller whose call timed out does not know whether it arrived
@@ -226,7 +230,7 @@ export interface RunLedger {
    * Ends a run: appends its run-end event and closes the record in one step, so nothing is ever
    * written to a run after its end, and a run whose end is in the log is not carried on. Frees its
    * place in the conversation and drops its notes. Rejects with `RunFencedError` when the run is
-   * not open in that epoch.
+   * not open for that owner, in that epoch.
    *
    * Answers with the messages that were not acknowledged, oldest first. A `send` that was
    * accepted while the run ended shows up here, always: nobody else will look at it, so its
@@ -244,8 +248,8 @@ export interface RunLedger {
   /**
    * Keeps a small fact about an open run under `id`, and answers with the value that is stored:
    * the first one for an id stays, so of several attempts to do a thing once, all agree on one
-   * outcome. Rejects with `RunFencedError` when the run is not open in that epoch, also when the
-   * id has a value.
+   * outcome. Rejects with `RunFencedError` when the run is not open for that owner, in that epoch,
+   * also when the id has a value.
    */
   note(run: RunRef, id: string, value: unknown): Promise<unknown>;
 

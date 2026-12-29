@@ -44,7 +44,7 @@ async function runElsewhere({
     data: {},
   };
   await runs.open(run);
-  const ref = { key, runId: 'r', epoch: 1 };
+  const ref = { key, runId: 'r', epoch: 1, owner: run.owner };
   const ledger = { ...runs, ...change(runs) };
   const find = vi.fn((): Promise<RunRecord | undefined> => runs.get(key, 'r'));
   return {
@@ -100,7 +100,7 @@ describe('an answer that is sent to a run', () => {
 
   it('is not said to be lost when the run goes on in a third process', async () => {
     let notes = 0;
-    const { runs, requests } = await runElsewhere({
+    const { runs, ref, requests } = await runElsewhere({
       change: (runs) => ({
         note: async (...args) => {
           // It was silent for too long, and another one has taken the run over by then.
@@ -114,7 +114,7 @@ describe('an answer that is sent to a run', () => {
     });
     expect(await soon(requests.reply(nod))).toBe(false);
     expect(notes).toBe(2);
-    expect(await runs.notes({ key, runId: 'r', epoch: 2 })).toMatchObject([
+    expect(await runs.notes({ ...ref, owner: 'two', epoch: 2 })).toMatchObject([
       { value: { isTaken: false } },
     ]);
   });

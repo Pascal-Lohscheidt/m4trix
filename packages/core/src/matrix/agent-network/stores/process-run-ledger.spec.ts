@@ -79,7 +79,9 @@ describe('the runs of a process', () => {
     await expect(failing).rejects.toBe(down);
     expect(await ledger.get(key, 'r1')).toBeUndefined();
     expect(await ledger.owned('process')).toEqual([]);
-    await expect(ledger.close({ key, runId: 'r1', epoch: 1 })).rejects.toMatchObject({
+    await expect(
+      ledger.close({ key, runId: 'r1', epoch: 1, owner: 'process' }),
+    ).rejects.toMatchObject({
       _tag: 'RunFencedError',
     });
 
@@ -128,7 +130,7 @@ describe('the runs of a process', () => {
     const { ledger, held } = heldStore();
     const opening = ledger.open(input('r1'));
     await expect.poll(() => held.length).toBe(1);
-    expect(await ledger.close({ key, runId: 'r1', epoch: 1 })).toEqual([]);
+    expect(await ledger.close({ key, runId: 'r1', epoch: 1, owner: 'process' })).toEqual([]);
     held[0]?.(down);
     await expect(opening).rejects.toBe(down);
     expect(await ledger.get(key, 'r1')).toMatchObject({ open: false });

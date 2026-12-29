@@ -215,7 +215,7 @@ describe('the runs of the in-memory store', () => {
     const broken: ReadonlyArray<readonly [what: string, caughtBy: string, breakage: Breakage]> = [
       [
         'an append that ignores the guard',
-        'runs: guarded append > writes while the run is open, in its epoch',
+        'runs: guarded append > writes while the run is open, for its owner, in its epoch',
         (inner) => ({ store: { append: (k, event) => inner.append(k, event) } }),
       ],
       [
@@ -225,6 +225,18 @@ describe('the runs of the in-memory store', () => {
           store: {
             append: (k, event, guard) =>
               inner.append(k, event, guard && ({ runId: guard.runId } satisfies RunGuard)),
+          },
+        }),
+      ],
+      [
+        'an append that knows an owner by the epoch alone',
+        'runs: deleteContext > keeps the run of an earlier owner out of another one with its id',
+        (inner) => ({
+          store: {
+            append: (k, event, guard) => {
+              const { owner: _, ...known } = guard ?? { runId: '' };
+              return inner.append(k, event, guard && known);
+            },
           },
         }),
       ],
@@ -399,7 +411,7 @@ describe('the runs of the in-memory store', () => {
       ],
       [
         'a refusal nobody can tell from a failure',
-        'runs: guarded append > writes while the run is open, in its epoch',
+        'runs: guarded append > writes while the run is open, for its owner, in its epoch',
         (inner) => ({
           store: {
             append: (k, event, guard) =>

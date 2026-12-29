@@ -192,7 +192,7 @@ The store in memory and the [Postgres store](../guides/postgres-store.md#runs) h
 A store that has it guarantees that
 
 - **each method is one step:** the record and its event are both stored, or neither;
-- **a run has one writer.** Each `claim` raises its `epoch`. What an earlier owner still writes is refused with a `RunFencedError`;
+- **a run has one writer,** its `owner`, and each `claim` raises its `epoch`. What an earlier owner still writes is refused with a `RunFencedError`, also when a new run has the same id;
 - **a call may come twice,** and does nothing the second time;
 - **the clock of the store** decides when a lease is over.
 

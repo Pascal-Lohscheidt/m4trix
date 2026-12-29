@@ -25,7 +25,7 @@ export type InMemoryLedgerHost = {
 
 export type InMemoryRunLedger = {
   readonly runs: RunLedger;
-  /** Throws `RunFencedError` unless the run of `guard` is open in `key` (in its epoch). */
+  /** Throws `RunFencedError` unless the run of `guard` is open in `key` (for that owner). */
   readonly check: (key: AgentNetworkStoreKey, guard: RunGuard) => void;
   /** Whether this run is open. */
   readonly isOpen: (key: AgentNetworkStoreKey, runId: string) => boolean;
@@ -124,6 +124,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
     key: { namespace: run.key.namespace, contextId: run.key.contextId },
     runId: run.runId,
     epoch: epochOf(run),
+    owner: run.closed?.owner ?? run.tree.owner,
   });
 
   const recordOf = (run: Run): RunRecord => {
@@ -132,7 +133,6 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       ...refOf(run),
       open: closed === undefined,
       group: run.group,
-      owner: closed?.owner ?? tree.owner,
       abandoned: closed === undefined && hasEnded(leases.get(tree.owner)),
       crashes: closed?.crashes ?? tree.crashes - run.before.crashes,
       rootRunId: run.rootRunId,
@@ -162,12 +162,16 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
       : byIdempotencyKey.get(idOf(namespace, group, idempotencyKey))) ??
     (runId === undefined ? undefined : byRunId.get(idOf(namespace, runId)));
 
-  /** The run of `ref` if its holder may write to it; throws otherwise. */
-  const writable = (key: AgentNetworkStoreKey, { runId, epoch }: RunGuard): Run => {
-    const run = find(key, runId);
-    if (!run || run.closed || (epoch !== undefined && epochOf(run) !== epoch)) {
-      throw new RunFencedError(runId);
-    }
+  /** Whether it is the run that a writer has in mind, open or closed. */
+  const isThat = (run: Run, { epoch, owner }: RunGuard): boolean => {
+    const ref = refOf(run);
+    return (epoch ?? ref.epoch) === ref.epoch && (owner ?? ref.owner) === ref.owner;
+  };
+
+  /** The run of `guard` if its holder may write to it; throws otherwise. */
+  const writable = (key: AgentNetworkStoreKey, guard: RunGuard): Run => {
+    const run = find(key, guard.runId);
+    if (!run || run.closed || !isThat(run, guard)) throw new RunFencedError(guard.runId);
     return run;
   };
 
@@ -278,7 +282,7 @@ export function createInMemoryRunLedger(host: InMemoryLedgerHost): InMemoryRunLe
 
     close: async (ref, { event, result, acknowledge = [] } = {}) => {
       const known = find(ref.key, ref.runId);
-      if (known?.closed && epochOf(known) === ref.epoch) {
+      if (known?.closed && isThat(known, ref)) {
         if (!event || host.has(ref.key, event.meta.eventId)) return leftIn(known);
       }
       const run = writable(ref.key, ref);

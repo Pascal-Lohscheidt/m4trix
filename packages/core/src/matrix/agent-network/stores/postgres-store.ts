@@ -219,11 +219,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     LEFT JOIN ${t.trees} t ON r.open AND t.id = r.tree
     LEFT JOIN ${t.owners} o ON o.owner = t.owner`;
 
-  const message = (epoch: string): string => `json_build_object(
+  const message = (epoch: string, owner: string): string => `json_build_object(
     'run', json_build_object(
       'key', json_build_object('namespace', r.namespace, 'contextId', c.context_id),
       'runId', r.run_id,
-      'epoch', ${epoch}
+      'epoch', ${epoch},
+      'owner', ${owner}
     ),
     'id', m.id,
     'body', m.body
@@ -279,6 +280,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     JOIN ${t.runs} r ON r.namespace = $1 AND r.run_id = $7 AND r.context = ctx.id
     JOIN ${t.trees} t ON t.id = r.tree
     WHERE ctx.open_runs -> $7::text IS NOT NULL AND ($8::text IS NULL OR ${EPOCH} = $8::text::bigint)
+      AND ($9::text IS NULL OR t.owner = $9)
       AND NOT EXISTS (SELECT 1 FROM ${t.events} e WHERE e.context = ctx.id AND e.event_id = $5)
     FOR SHARE OF t
   ), numbered AS (
@@ -421,7 +423,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       SELECT id FROM ${t.contexts} WHERE namespace = $1 AND context_id = $14
     )
     JOIN ${t.trees} t ON t.id = r.tree
-    WHERE ${EPOCH} = $16::text::bigint
+    WHERE ${EPOCH} = $16::text::bigint AND t.owner = $17
     FOR SHARE OF r, t
   ), fresh AS MATERIALIZED (
     SELECT gen_random_uuid() AS tree
@@ -467,7 +469,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     'fenced', $10::text IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM ${RECORDS}
       WHERE r.namespace = $1 AND r.run_id = $10 AND c.context_id = $9 AND r.open
-        AND ${EPOCH} = $11::text::bigint
+        AND ${EPOCH} = $11::text::bigint AND t.owner = $12
     ),
     'taken', coalesce((
       SELECT ${RECORD} FROM ${RECORDS}
@@ -480,10 +482,10 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2
         AND r.open AND t.owner = $5 AND ${EPOCH} = 1
         AND r.idempotency_key IS NOT DISTINCT FROM $8
-        AND CASE WHEN $12::text IS NULL THEN EXISTS (
+        AND CASE WHEN $13::text IS NULL THEN EXISTS (
           SELECT 1 FROM ${t.events} e
           WHERE e.context = c.id AND e.event_id = $4 AND e.run_id IN (r.run_id, r.parent_run_id)
-        ) ELSE r.data::text = $12 END
+        ) ELSE r.data::text = $13 END
     ),
     'holder', CASE WHEN $7::text = 'exclusive' THEN (
       SELECT ${RECORD} FROM ${RECORDS}
@@ -497,7 +499,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     const { key, runId, group, owner, leaseMs, slot, idempotencyKey, parent, start } = input;
     const data = toJson(input.data);
     const run = [key.namespace, key.contextId, runId] as const;
-    const parentRef = [parent?.key.contextId, parent?.runId, parent?.epoch] as const;
+    const parentRef = [parent?.key.contextId, parent?.runId, parent?.epoch, parent?.owner] as const;
     for (let attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
       const { isNew, rootRunId, released } = await row<{
         isNew: boolean;
@@ -562,8 +564,8 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     );
   };
 
-  const refParams = ({ key, runId, epoch }: RunRef) =>
-    [key.namespace, key.contextId, runId, epoch] as const;
+  const refParams = ({ key, runId, epoch, owner }: RunRef) =>
+    [key.namespace, key.contextId, runId, epoch, owner] as const;
 
   const GET = `SELECT ${RECORD}::text AS r FROM ${RECORDS}
     WHERE r.namespace = $1 AND r.run_id = $3 AND ($2::text IS NULL OR c.context_id = $2)`;
@@ -583,11 +585,11 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     SELECT r.id, ${EPOCH} AS epoch, t.crashes - r.crashes_before AS crashes, t.owner FROM ctx
     JOIN ${t.runs} r ON r.namespace = $1 AND r.run_id = $3 AND r.context = ctx.id
     JOIN ${t.trees} t ON t.id = r.tree
-    WHERE r.open AND ${EPOCH} = $4::text::bigint
+    WHERE r.open AND ${EPOCH} = $4::text::bigint AND t.owner = $5
     FOR NO KEY UPDATE OF r FOR SHARE OF t
   ), closed AS (
     UPDATE ${t.runs} r SET open = false, epoch = closing.epoch, crashes = closing.crashes,
-      owner = closing.owner, result = $9::text::json
+      owner = closing.owner, result = $10::text::json
     FROM closing WHERE r.id = closing.id
     RETURNING r.id, r.context
   ), numbered AS (
@@ -597,26 +599,27 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     RETURNING c.id, c.seq
   ), stored AS (
     INSERT INTO ${t.events} ${EVENT_COLUMNS}
-    SELECT numbered.id, numbered.seq, ${eventValues(5)} FROM numbered WHERE $8::text IS NOT NULL
+    SELECT numbered.id, numbered.seq, ${eventValues(6)} FROM numbered WHERE $9::text IS NOT NULL
     ON CONFLICT (context, event_id) DO NOTHING
   ), acknowledged AS (
     UPDATE ${t.messages} m SET acknowledged = true, body = 'null'
     FROM closing WHERE m.run = closing.id
-      AND m.id = ANY (ARRAY(SELECT json_array_elements_text($10::text::json)))
+      AND m.id = ANY (ARRAY(SELECT json_array_elements_text($11::text::json)))
   )
   SELECT json_build_object('closed', EXISTS (SELECT 1 FROM closed))::text AS r`;
 
   /**
-   * What a closed run left: whether it was closed in this epoch (and by this event, when one is
-   * given), its messages, and a clean-up of what it needs no more. A statement of its own: a
-   * message accepted while `CLOSE` waited for the run was not there yet when that one began. By
-   * now the run takes none any more, and nobody can open a child in a tree without an open run.
+   * What a closed run left: whether it was closed by this owner in this epoch (and with this event,
+   * when one is given), its messages, and a clean-up of what it needs no more. A statement of its
+   * own: a message accepted while `CLOSE` waited for the run was not there yet when that one began.
+   * By now the run takes none any more, and nobody can open a child in a tree without an open run.
    */
   const LEFT_BEHIND = `WITH run AS MATERIALIZED (
     SELECT r.id, r.tree FROM ${t.runs} r JOIN ${t.contexts} c ON c.id = r.context
     WHERE r.namespace = $1 AND r.run_id = $3 AND c.context_id = $2
-      AND NOT r.open AND r.epoch = $4::text::bigint AND ($5::text IS NULL OR EXISTS (
-        SELECT 1 FROM ${t.events} e WHERE e.context = c.id AND e.event_id = $6
+      AND NOT r.open AND r.epoch = $4::text::bigint AND r.owner = $5
+      AND ($6::text IS NULL OR EXISTS (
+        SELECT 1 FROM ${t.events} e WHERE e.context = c.id AND e.event_id = $7
       ))
   ), notes AS (
     DELETE FROM ${t.notes} n USING run WHERE n.run = run.id
@@ -625,7 +628,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     WHERE t.id = run.tree AND NOT EXISTS (SELECT 1 FROM ${t.runs} r WHERE r.tree = t.id AND r.open)
   )
   SELECT json_build_object('closed', EXISTS (SELECT 1 FROM run), 'messages', coalesce((
-    SELECT json_agg(${message('r.epoch')} ORDER BY m.seq) FROM run
+    SELECT json_agg(${message('r.epoch', 'r.owner')} ORDER BY m.seq) FROM run
     JOIN ${t.runs} r ON r.id = run.id
     JOIN ${t.contexts} c ON c.id = r.context
     JOIN ${t.messages} m ON m.run = r.id AND NOT m.acknowledged
@@ -652,24 +655,24 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     return left.messages;
   };
 
-  /** The open run of a `RunRef` in its epoch, held until the statement is done. */
+  /** The open run of a `RunRef`, held until the statement is done. */
   const HELD_RUN = `SELECT r.id FROM ${t.runs} r
     JOIN ${t.contexts} c ON c.id = r.context
     JOIN ${t.trees} t ON t.id = r.tree
     WHERE r.namespace = $1 AND c.context_id = $2 AND r.run_id = $3 AND r.open
-      AND ${EPOCH} = $4::text::bigint
+      AND ${EPOCH} = $4::text::bigint AND t.owner = $5
     FOR SHARE OF r, t`;
 
   const NOTE = `WITH run AS MATERIALIZED (${HELD_RUN}), noted AS (
     INSERT INTO ${t.notes} (run, id, value)
-    SELECT run.id, $5::text, $6::text::json FROM run
+    SELECT run.id, $6::text, $7::text::json FROM run
     ON CONFLICT DO NOTHING
     RETURNING value
   )
   SELECT json_build_object('isStored', note.value IS NOT NULL, 'value', note.value)::text AS r
   FROM run LEFT JOIN LATERAL (
     SELECT value FROM noted
-    UNION ALL SELECT n.value FROM ${t.notes} n WHERE n.run = run.id AND n.id = $5
+    UNION ALL SELECT n.value FROM ${t.notes} n WHERE n.run = run.id AND n.id = $6
   ) note ON true`;
 
   const NOTES = `WITH run AS MATERIALIZED (${HELD_RUN})
@@ -718,7 +721,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     RETURNING m.run, m.id
   )
   SELECT json_build_object('lapses', (SELECT lapses FROM lease), 'messages', coalesce((
-    SELECT json_agg(${message(EPOCH)} ORDER BY r.id, m.seq)
+    SELECT json_agg(${message(EPOCH, 't.owner')} ORDER BY r.id, m.seq)
     FROM ${t.trees} t
     JOIN ${t.runs} r ON r.tree = t.id AND r.open
     JOIN ${t.contexts} c ON c.id = r.context
@@ -873,6 +876,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
         ...params,
         guard.runId,
         guard.epoch,
+        guard.owner,
       );
       if (!written && !(await hasEvent(key, event.meta.eventId))) {
         throw new RunFencedError(guard.runId);

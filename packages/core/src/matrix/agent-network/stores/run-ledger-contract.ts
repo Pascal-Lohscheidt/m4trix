@@ -573,18 +573,24 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
   });
 
   describe('runs: guarded append', () => {
-    it('writes while the run is open, in its epoch', async ({ store, runs, open }) => {
+    it('writes while the run is open, for its owner, in its epoch', async ({
+      store,
+      runs,
+      open,
+    }) => {
       const run = await open();
       const { key, runId } = run;
-      const write = (name: string, guard: { runId: string; epoch?: number }) =>
+      const { owner } = run;
+      const write = (name: string, guard: { runId: string; epoch?: number; owner?: string }) =>
         outcomeOf(store.append(key, makeEvent(key, runId, name), guard));
 
-      expect(await write('a', { runId, epoch: 1 })).toEqual('done');
+      expect(await write('a', { runId, owner, epoch: 1 })).toEqual('done');
       expect(await write('b', { runId })).toEqual('done');
-      expect(await write('x', { runId, epoch: 2 })).toEqual('refused');
+      expect(await write('x', { runId, owner, epoch: 2 })).toEqual('refused');
+      expect(await write('x', { runId, owner: unique('process'), epoch: 1 })).toEqual('refused');
       expect(await write('x', { runId: 'unknown' })).toEqual('refused');
       await runs.close(run);
-      expect(await write('x', { runId, epoch: 1 })).toEqual('refused');
+      expect(await write('x', { runId, owner, epoch: 1 })).toEqual('refused');
       expect(await write('x', { runId })).toEqual('refused');
 
       expect(await eventsOf(store, key)).toEqual(['start', 'a', 'b']);
@@ -680,11 +686,11 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
     it('sent again it answers the same; another end is refused', async ({ store, runs, open }) => {
       const run = await open();
-      const { key, runId } = run;
+      const { key, runId, owner } = run;
       await runs.send(key, runId, { id: 'm1', body: { text: 'one' } });
       await runs.send(key, runId, { id: 'm2', body: { text: 'two' } });
       const event = makeEvent(key, runId, 'end');
-      const left = [{ run: { key, runId, epoch: 1 }, id: 'm2', body: { text: 'two' } }];
+      const left = [{ run: { key, runId, epoch: 1, owner }, id: 'm2', body: { text: 'two' } }];
 
       const end = { event, result: 'first', acknowledge: ['m1', 'unknown'] };
       expect(await runs.close(run, end)).toEqual(left);
@@ -761,8 +767,8 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
 
       const first = await beat(runs, owner);
       expect(first).toEqual([
-        { run: { key, runId, epoch: 1 }, id: 'm1', body: { stop: true } },
-        { run: { key, runId, epoch: 1 }, id: 'm2', body: null },
+        { run: { key, runId, epoch: 1, owner }, id: 'm1', body: { stop: true } },
+        { run: { key, runId, epoch: 1, owner }, id: 'm2', body: null },
       ]);
       expect(await beat(runs, owner)).toEqual(first);
       expect(await beat(runs, unique('process'))).toEqual([]);
@@ -854,7 +860,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       await beat(runs, run.owner, read);
 
       const messages = await beat(runs, owner);
-      expect(messages).toEqual([{ ...read[0], run: { ...read[0]?.run, epoch: 2 } }]);
+      expect(messages).toEqual([{ ...read[0], run: { ...read[0]?.run, owner, epoch: 2 } }]);
       expect(await beat(runs, owner, messages)).toEqual([]);
     });
   });
@@ -937,7 +943,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
         expect(log[log.length - 1]).toEqual('claimed');
         expect(log.slice(1, -1).sort()).toEqual(stored.map(([name]) => name));
         // What the former owner noted in time, the new one finds.
-        const mine = await runs.notes({ ...run, epoch: 2 });
+        const mine = await runs.notes((await runs.get(key, runId)) as RunRecord);
         expect(mine.length === 1).toEqual(noted === 'done');
       }
     });
@@ -1214,6 +1220,42 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await eventsOf(store, key)).toEqual(['start']);
     });
 
+    it('keeps the run of an earlier owner out of another one with its id', async ({
+      store,
+      runs,
+      open,
+      input,
+    }) => {
+      if (!store.deleteContext) return;
+      const former = await open();
+      const { key, runId } = former;
+      await store.deleteContext(key);
+      const now = await open({ key, runId, owner: unique('process') });
+      await runs.note(now, 'step', 'now');
+
+      const write = () =>
+        Promise.all(
+          [
+            store.append(key, makeEvent(key, runId, 'x'), former),
+            runs.note(former, 'step', 1),
+            runs.notes(former),
+            runs.open(input({ parent: former })),
+            runs.close(former, { event: makeEvent(key, runId, 'end') }),
+            runs.close(former),
+          ].map(outcomeOf),
+        );
+      const refused = Array.from({ length: 6 }, () => 'refused');
+      expect(await write()).toEqual(refused);
+      expect(await runs.get(key, runId)).toEqual(now);
+      expect(await runs.notes(now)).toEqual([{ id: 'step', value: 'now' }]);
+
+      await store.append(key, makeEvent(key, runId, 'a'), now);
+      await runs.close(now);
+      expect(await write()).toEqual(refused);
+      expect(await outcomeOf(runs.close(now))).toEqual('done');
+      expect(await eventsOf(store, key)).toEqual(['start', 'a']);
+    });
+
     it('deletes the runs in the conversations that belong to it', async ({ store, runs, open }) => {
       if (!store.deleteContext) return;
       const parent = await open();
@@ -1265,7 +1307,7 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       expect(await outcomeOf(runs.close(ended, { event }))).toEqual('done');
       const { owner, claimed } = await takeOver(parent.owner);
       expect(claimed).toEqual([{ ...orphan, owner, epoch: 2 }]);
-      expect(await outcomeOf(runs.close({ ...orphan, epoch: 2 }))).toEqual('done');
+      expect(await outcomeOf(runs.close({ ...orphan, owner, epoch: 2 }))).toEqual('done');
     });
 
     it('a run that is started while its conversation is deleted is there or not', async ({

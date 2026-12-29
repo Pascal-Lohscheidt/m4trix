@@ -110,7 +110,7 @@ export function createOwedReports(): OwedReports {
       if (!owed.get(runId)?.record) owed.delete(runId);
     },
     owe: async (ownership, run, result) => {
-      const { key, runId, epoch, data } = run;
+      const { key, runId, epoch, owner, data } = run;
       const entry = expect(ownership, run, result);
       // Who closes the run may have to do that twice, as an answer got lost: it may be closed by now,
       // and takes no child any more.
@@ -121,7 +121,7 @@ export function createOwedReports(): OwedReports {
         key,
         runId: owedIdOf(runId),
         slot: 'none',
-        parent: { key, runId, epoch },
+        parent: { key, runId, epoch, owner },
         data: {
           version,
           start: { eventId: `ended:${start.eventId}`, name: RunLifecycleEvent.childEnded },

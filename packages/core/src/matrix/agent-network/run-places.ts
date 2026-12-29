@@ -944,7 +944,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       if (ref || !record) return ref;
       if (isOwn(record)) {
         if (!ownership.has(record)) throw new RunFencedError(runId);
-        return self;
+        return { ...self, owner: record.owner };
       }
       if (saysWhoTook(place, record)) leaveToTaker(record);
       return undefined;
@@ -1065,7 +1065,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         ? 0
         : (together.find((other) => other.isPending() || other.ref())?.turn ?? ++turns),
       ref: () => (isOpen ? ref : undefined),
-      guard: () => ({ runId, epoch: ref?.epoch ?? 1 }),
+      guard: () => ({ runId, epoch: ref?.epoch ?? 1, owner: ownership.owner() }),
       isHeld: () => ownership.isHeld(ref ?? self),
       hasBegun: () => ref !== undefined || (isUnanswered ? undefined : false),
       busyWith: () => goingOnWith(place)?.meta,
@@ -1222,7 +1222,11 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         return ledger.note(ref, id, value);
       },
       settled: () => ownership.settled(ref ?? self),
-      isDeleted: async () => (await ledger.get(key, runId)) === undefined,
+      isDeleted: async () => {
+        const record = await ledger.get(key, runId);
+        // Its id may be that of a new run by now.
+        return !record || !isOwn(record);
+      },
       lose: () => {
         isLost = true;
         isOpen = false;

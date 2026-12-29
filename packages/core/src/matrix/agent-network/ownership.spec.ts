@@ -730,7 +730,7 @@ describe('a run that is given up while the ledger is asked for it', () => {
     });
     await expect(ownership.open(newRun('a'), () => {})).rejects.toThrow('the answer was lost');
     await ownership.settle(newRun('a'), async () => {
-      await ownership.close({ ...newRun('a'), epoch: 1 });
+      await ownership.close({ ...newRun('a'), epoch: 1, owner: ownership.owner() });
       throw new Error('the answer was lost');
     });
     expect((await inner.get(newRun('a').key, 'a'))?.open).toBe(false);
