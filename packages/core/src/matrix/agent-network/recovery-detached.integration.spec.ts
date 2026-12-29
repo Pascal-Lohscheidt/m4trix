@@ -14,12 +14,14 @@ import {
   type ProcessOptions,
   SECOND,
   startWith,
+  type StoreCall,
   storeCall,
   untilOver,
   wait,
   waitUntil,
 } from './recovery.spec-helper.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
+import type { OpenRun } from './stores/run-ledger.js';
 
 /**
  * A detached run is carried on by itself, and its end is told where it was begun, once, whenever a
@@ -346,6 +348,112 @@ describe('a detached run whose process is killed', () => {
     await wait(120 * SECOND);
     expect(calls).not.toContain('works');
     expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+  });
+
+  /**
+   * The clerk is at work for some `seconds` after it has begun the build, and may look into its inbox
+   * meanwhile. The bell takes a second.
+   */
+  const busyShop = ({ seconds = 5, looks = false }): ReturnType<typeof shop> => {
+    const second = () => new Promise((resolve) => setTimeout(resolve, SECOND));
+    const clerk = Agent.of('clerk')
+      .listensTo([Order, ChildRunEnded])
+      .emits([Build, Rang])
+      .logic(async ({ triggerEvent, start, inbox, emit }) => {
+        if (triggerEvent.name !== 'order') return;
+        const build = Build.make({ fails: false });
+        await start(build, { until: Built, detached: true, contextId: 'yard' });
+        for (let left = seconds; left > 0; left--) {
+          await second();
+          const ended = looks ? inbox.take([ChildRunEnded]) : [];
+          for (const { payload } of ended) emit(Rang.make({ what: payload.status }));
+        }
+      });
+    const bell = Agent.of('bell')
+      .listensTo([ChildRunEnded])
+      .emits([Rang])
+      .logic(async ({ triggerEvent, emit }) => {
+        await second();
+        emit(Rang.make({ what: triggerEvent.payload.status }));
+      });
+    const [, builder] = shop('a');
+    return [clerk, builder, ...(looks ? [] : [bell])] as ReturnType<typeof shop>;
+  };
+
+  const isTelling = ({ name, event }: StoreCall): boolean =>
+    name === 'runs.open' && event === 'child.ended';
+
+  /**
+   * A process stands still while it tells the end of the build, and another one takes over meanwhile
+   * and dies as well: before it could tell that, or right after. Then the first one goes on.
+   * `onAgain` is called whenever that is about to tell a run again what it has already.
+   */
+  async function stoodStill(
+    how: { looks?: boolean; seconds?: number },
+    hasOther: boolean,
+    onAgain = () => {},
+  ) {
+    const servers = deployment();
+    const lease = { lease: '2 seconds' } as const;
+    /** It looks first whether somebody has told it, when a run goes on that it may have to wait for. */
+    const isAboutTo = (call: StoreCall): boolean => call.name === 'runs.find' || isTelling(call);
+    let isBuilt = false;
+    let hasStood = false;
+    const first = await servers.start(busyShop(how), {
+      ...lease,
+      dieAt: (call) => {
+        isBuilt ||= call.name === 'runs.close' && call.event === 'run.completed';
+        const { idempotencyKey } = call.args[0] as Partial<OpenRun>;
+        if (call.name === 'runs.open' && !call.event && idempotencyKey) onAgain();
+        const isAtIt = hasOther ? isTelling(call) : isAboutTo(call);
+        if (hasStood || !isBuilt || !isAtIt) return undefined;
+        hasStood = true;
+        return 'before';
+      },
+    });
+    await first.app.start(Order.make({}), { contextId, runId: 'r' });
+    // Not for longer than it waits for an answer of its store.
+    await waitUntil(() => expect(first.isDead()).toBe(true));
+    const second = await servers.start(busyShop(how), {
+      ...lease,
+      dieAt: (call) => {
+        if (hasOther) return isTelling(call) ? 'after' : undefined;
+        return isAboutTo(call) ? 'before' : undefined;
+      },
+    });
+    await waitUntil(() => expect(second.isDead()).toBe(true));
+    await wait(SECOND);
+    first.resume();
+    await untilOver(servers, 'r');
+    await wait(60 * SECOND);
+    const log = await servers.log();
+    expect(log.filter((name) => name === 'child.ended')).toHaveLength(1);
+    expect(log.filter((name) => name === 'rang')).toHaveLength(1);
+    expect(log.at(-1)).toBe('run.completed');
+    // Nothing is left to do for anybody.
+    await soon(first.app.stop());
+    const next = { owner: 'x', leaseMs: SECOND, group: 'support', limit: 9 };
+    expect(await servers.store.runs?.claim(next)).toEqual([]);
+  }
+
+  it.each([
+    ['nobody else has told it', {}, false],
+    ['nobody else has told it, and an agent at work asks for it', { looks: true }, false],
+    ['nobody else has told it, and it begins a run', { seconds: 0 }, false],
+    ['another one has told it', {}, true],
+    ['another one has told it, and an agent at work asks for it', { looks: true }, true],
+    ['another one has told it, and it began a run', { seconds: 0 }, true],
+  ])('is told of once by a process that stood still while it told that, when %s', async (_, how, hasOther) => {
+    await stoodStill(how, hasOther);
+  });
+
+  it('is told of once when the store does not say that the run has it already', async () => {
+    let calls = 0;
+    await stoodStill({}, false, () => {
+      calls++;
+      throw new Error('the store is down');
+    });
+    expect(calls).toBe(1);
   });
 
   describe('of a user', () => {

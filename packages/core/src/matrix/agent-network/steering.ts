@@ -220,17 +220,64 @@ export function createPlaneSteering(own: {
     );
 
   /**
-   * Those that wait and could go on in the run, unless it is over or a part of another one: up to
-   * one that may have its turn somewhere else, or those after it would come before it.
+   * Those that wait and could go on in the run, or are on their way into it, unless it is over or a
+   * part of another one: up to one that may have its turn somewhere else, or those after it would
+   * come before it.
    */
-  const waitingFor = (run: RunRecord): readonly Steerer[] => {
+  const lineFor = (run: RunRecord): readonly Steerer[] => {
     const { place, owner, contextId, outcome } = run;
     if (!place || outcome || place.slot === 'none' || !place.ref() || isSpent(run)) return [];
     const key = storeKeyOf({ contextId: contextId as string, principalId: owner?.principalId });
     const waiting = places().steerersIn(key);
     const isElsewhere = (it: Steerer): boolean => !it.isFree() && !it.isMoving(run.runId);
     const end = waiting.findIndex(isElsewhere);
-    return waiting.slice(0, end < 0 ? undefined : end).filter((steerer) => steerer.isFree());
+    return waiting.slice(0, end < 0 ? undefined : end);
+  };
+
+  /** For each run the ids of the events that it has, once something waits for it. */
+  const had = new WeakMap<RunRecord, Set<string | undefined>>();
+  const idsIn = (run: RunRecord): Set<string | undefined> => {
+    const known = had.get(run);
+    if (known) return known;
+    const earlier = (run.resumed?.work.log ?? []).map(({ meta }) => meta.eventId);
+    const ids = new Set([run.start?.id, ...earlier]);
+    had.set(run, ids);
+    return ids;
+  };
+  /**
+   * After a crash the end of a detached run may be told more than once: by a process that takes over,
+   * and by one that stood still meanwhile. A run gets it once.
+   */
+  const isIn = (run: RunRecord, { event, storeIn }: Steerer): boolean =>
+    storeIn !== undefined && idsIn(run).has(event.meta.eventId);
+
+  /** Those of the line that nobody has, each event once. */
+  const waitingFor = (run: RunRecord): readonly Steerer[] => {
+    const seen = new Set<string | undefined>();
+    return lineFor(run).filter((steerer) => {
+      const { eventId } = steerer.event.meta;
+      const isAgain = isIn(run, steerer) || seen.has(eventId);
+      seen.add(eventId);
+      return !isAgain && steerer.isFree();
+    });
+  };
+
+  /**
+   * Tells who comes with an event that the run has already that it is there. Once: when the store does
+   * not take that, it says so when the run is over and they have their turn.
+   */
+  const answered = new WeakSet<Steerer>();
+  const answerRepeated = (run: RunRecord): void => {
+    const running = registry.find(run.runId, run.owner?.principalId);
+    for (const steerer of lineFor(run)) {
+      if (!running || !steerer.isFree() || !isIn(run, steerer) || answered.has(steerer)) continue;
+      answered.add(steerer);
+      const settle = steerer.moveInto(running);
+      steerer.storeIn?.(run.place as RunPlace).then(
+        () => settle(true),
+        () => settle(false),
+      );
+    }
   };
 
   /** Whether the runtime publishes events of this name, or one of the agents. */
@@ -295,6 +342,7 @@ export function createPlaneSteering(own: {
           run.unstored.delete(drop);
           const stored = (): void => {
             if (!isReport(envelope)) run.isForReports = false;
+            idsIn(run).add(envelope.meta.eventId);
             settle(true);
             onStored();
           };
@@ -314,6 +362,7 @@ export function createPlaneSteering(own: {
   const offer = (run: RunRecord): void => {
     // Before the event it begins with, an agent only seems to have time.
     if (!places().areSteered() || !run.start?.isDelivered) return;
+    answerRepeated(run);
     let isHeldBack = false;
     for (const steerer of waitingFor(run)) {
       const listeners = listenersOf(steerer);
