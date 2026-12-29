@@ -198,6 +198,10 @@ describe('the stream of a chat', () => {
     // The server that still has it finds that out only when its turn has come.
     const page = await other.follow();
     await vi.waitFor(() => expect(page.runs()).toEqual({ running: ['r3'], waiting: ['r4'] }));
+    const queued = () =>
+      page.events().flatMap(({ name, meta }) => (name === QUEUED ? [meta.runId] : []));
+    await vi.waitFor(() => expect(queued()).toContain('r4'));
+    expect(queued()).toEqual(['r4']);
   });
 
   test('has a decision that waits, until that is taken back', async () => {

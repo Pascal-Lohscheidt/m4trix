@@ -128,10 +128,12 @@ export function chatStreams(
         meta: { contextId: chat.contextId, runId: '' },
         payload,
       };
-      return { said, known: [...here, ...elsewhere] };
+      const known = [...here, ...elsewhere];
+      const begun = new Set([...known, ...inLine.filter((runId) => !waiting.includes(runId))]);
+      return { said, known, begun };
     };
     // The stream follows by now: whatever changes from here on is among its events.
-    const { said, known } = await readRuns();
+    const { said, known, begun } = await readRuns();
     yield said;
     // It has none only when its page has left before, and then nobody reads this.
     const lost = await lostAt(chat, stream.startId as string, known);
@@ -140,6 +142,8 @@ export function chatStreams(
     const told = new Set<string>();
     for await (const event of stream) {
       const { name, meta, payload } = event;
+      // The line of this server may be behind what the page is told and has loaded.
+      if (name === RUN_QUEUED && begun.has(meta.runId)) continue;
       const start =
         name === RUN_QUEUED && !told.has(meta.runId)
           ? lineOf(app, chat).find((it) => it.meta.runId === meta.runId)
