@@ -115,6 +115,7 @@ export type RunReceiver = {
   /**
    * `message` was sent to `running`. Calls `done` when it need not come again. What is done with the
    * end of the run, or was too late for it, is left: so who sent it is told that it was not heard.
+   * All that comes once the run is handed over is left as well: to the next process.
    */
   readonly receive: (
     message: Parameters<OnMessage>[0],
@@ -177,7 +178,8 @@ export function createRunReceiver(own: {
     /** Whether an `ask` waits for it, and whoever sent it still wants it to have it. */
     const isWanted = async (event: Envelope): Promise<boolean> => {
       if (!run.takeAnswer(event)) {
-        // A process before this one may have said that it is taken, and that counts.
+        // A process before this one may have said that it is taken, and that counts. Of a run that is
+        // handed over nothing is noted: the next one is asked.
         return (await noteReply(running, id, { isTaken: false })).isTaken;
       }
       // Who sent it may be told so before this process is: the run is not over without it then.
@@ -194,7 +196,7 @@ export function createRunReceiver(own: {
         { ...meta, eventId: id },
         { isWire: true, ...(isReply && { isWanted }) },
       );
-      if (isPublished || !isReply) done();
+      if (isPublished || (!isReply && !run.isHandedOver())) done();
     } catch (error) {
       if (!isReply) {
         logger.warn(`[m4trix] refused ${name}, which another process has sent: ${String(error)}`, {
@@ -216,6 +218,7 @@ export function createRunReceiver(own: {
 
   return {
     receive: ({ id, body }, running, done) => {
+      if (running.run.isHandedOver()) return;
       const request = requestOf(body);
       if (request?.kind === 'cancel') cancel(request, running, done);
       if (request?.kind === 'event') void publish(id, request, running, done);

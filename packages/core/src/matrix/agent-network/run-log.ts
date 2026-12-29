@@ -349,8 +349,12 @@ function createRecorder(
     recorded = { plane, meta };
     // It may come here and go again.
     since ??= elsewhere.takenId;
-    const stopped = plane && Effect.runFork(Effect.map(runStreams(plane).finished, log.end));
     const leave = onElsewhere?.(meta);
+    const end = (): void => {
+      leave?.();
+      log.end();
+    };
+    const stopped = plane && Effect.runFork(Effect.map(runStreams(plane).finished, end));
     const leaveIt = (): void => {
       stopped?.interruptUnsafe();
       leave?.();

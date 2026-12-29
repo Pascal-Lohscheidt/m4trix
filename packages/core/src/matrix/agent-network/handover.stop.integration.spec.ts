@@ -115,7 +115,7 @@ describe('what an app that hands over does with others', () => {
     expect(await servers.log()).toEqual(['go', 'draft', 'run.cancelled']);
   });
 
-  it('has them carried on at once where somebody waits for them', async () => {
+  it('has them carried on soon where somebody waits for them', async () => {
     const servers = deployment();
     // It would find them by itself only much later.
     const rarely = { start: { recovery: { poll: '1 hour' } } } as const;
@@ -127,7 +127,8 @@ describe('what an app that hands over does with others', () => {
     const same = await second.app.start(Go.make({}), start);
     const outcome = same.outcome();
     await soon(first.app.stop());
-    expect(await timeOf(() => outcome)).toBeLessThan(5 * SECOND);
+    // After some signs of life that say nothing new, whoever waits looks whether anybody has it.
+    expect(await timeOf(() => outcome)).toBeLessThan(15 * SECOND);
     expect(await outcome).toMatchObject({ status: 'completed' });
     expect(await servers.log()).toEqual(wholeLog);
   });

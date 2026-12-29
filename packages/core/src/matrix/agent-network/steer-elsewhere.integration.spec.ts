@@ -11,7 +11,7 @@ import type { Envelope } from './envelope.js';
 import { letTimePass } from './fake-clock.spec-helper.js';
 import { createDoor } from './processes.spec-helper.js';
 import type { RunData } from './run-data.js';
-import { RunEndedError, RunIdInUseError } from './run-errors.js';
+import { NetworkStoppedError, RunEndedError, RunIdInUseError } from './run-errors.js';
 import type { RunRequest } from './run-messages.js';
 import type { StartRunOptions } from './run-options.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
@@ -846,8 +846,27 @@ describe('a message that steers elsewhere, when one of the apps is stopped', () 
     expect(await logOf(shared)).toEqual(oneOnly);
   });
 
-  it('begins a run where it was sent when that of the run is stopped', async () => {
+  it('goes into the run that is handed over when its own app is stopped', async () => {
     const { shared, one, other, run } = await twoProcesses();
+    const steering = other.app.start(say('2'), steer());
+    await until(() => expect(waitingIn(one)).toEqual(['2']));
+    await soon(one.stop());
+    await expect(run.outcome()).rejects.toThrow(NetworkStoppedError);
+    other.releaseAll();
+    const handle = await soon(steering);
+    expect(handle.runId).toBe(run.runId);
+    expect((await soon(handle.outcome())).status).toBe('completed');
+    expect(await logOf(shared)).toEqual([
+      ...['0 say 1', '0 run.recovered', '0 said 1', '0 say 2', '0 said 2', '0 run.completed'],
+    ]);
+    expect(one.heard).toEqual(['1']);
+    expect([one.warn, one.error, other.warn, other.error].map(({ mock }) => mock.calls)).toEqual(
+      Array.from({ length: 4 }, () => []),
+    );
+  });
+
+  it('begins a run where it was sent when that of the run is stopped, and leaves none', async () => {
+    const { shared, one, other, run } = await twoProcesses({ start: { recovery: false } });
     const steering = other.app.start(say('2'), steer());
     await until(() => expect(waitingIn(one)).toEqual(['2']));
     await soon(one.stop());

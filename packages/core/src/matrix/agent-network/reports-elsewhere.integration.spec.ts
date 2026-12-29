@@ -216,7 +216,10 @@ describe('the end of a detached run', () => {
       connectionTo(store, (call, goOn) =>
         isRefused && call === 'runs.open' ? Promise.reject(new Error('no')) : goOn(),
       );
-    const { one, builder, since, expectNoWarning } = await endedBuild('a', { wrap: refuse });
+    const { one, builder, since, expectNoWarning } = await endedBuild('a', {
+      wrap: refuse,
+      recovery: false,
+    });
     isRefused = true;
     await until(() => expect(waitingIn(builder)).toBe(0));
     isRefused = false;
@@ -229,8 +232,21 @@ describe('the end of a detached run', () => {
     expectNoWarning();
   });
 
-  it('is told where the run was when the other process is stopped', async () => {
+  it('is told in the run that goes on there when that of the other process is handed over', async () => {
     const { one, builder, since, expectNoWarning } = await endedBuild();
+    await soon(one.app.stop());
+    builder.calls.open('1');
+    await until(async () => expect(await since()).toHaveLength(5));
+    expect(await since()).toEqual([
+      ...['run.recovered', 'said 1'],
+      ...['child.ended completed', 'rang completed a', 'run.completed'],
+    ]);
+    await soon(builder.expectAllOver());
+    expectNoWarning();
+  });
+
+  it('is told where the run was when the other process is stopped, and leaves none', async () => {
+    const { one, builder, since, expectNoWarning } = await endedBuild('a', { recovery: false });
     await soon(one.app.stop());
     await until(async () => expect(await since()).toHaveLength(4));
     expect(await since()).toEqual([

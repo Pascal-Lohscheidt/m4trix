@@ -635,7 +635,9 @@ describe('a run that waits', () => {
     const stopping = talk.app.stop();
     const runs = await Promise.all(starts);
     await stopping;
-    for (const run of runs) expect(await run.outcome()).toMatchObject(cancelled('shutdown'));
+    // The first one goes on in the next process, if there may be one.
+    const refused = areTalksShared() ? runs.slice(1) : runs;
+    for (const run of refused) expect(await run.outcome()).toMatchObject(cancelled('shutdown'));
     expect(talk.runsStored().length).toBeLessThanOrEqual(1);
     await talk.expectNothingLeft();
   });

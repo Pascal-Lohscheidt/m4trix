@@ -32,7 +32,7 @@ const error = expect.objectContaining({
 
 describe('who waits in the process that stops', () => {
   it('is told that the run goes on elsewhere', async () => {
-    const { old, run, servers } = await atWork(untilAborted);
+    const { old, run } = await atWork(untilAborted);
     const events = listen(run.events());
     const waiting = [run.outcome(), Effect.runPromise(old.app.plane.awaitRunEnd('r'))].map((it) =>
       it.catch((error: unknown) => error),
@@ -48,9 +48,15 @@ describe('who waits in the process that stops', () => {
     await soon(again.done);
     expect(again.names()).toEqual(['draft']);
     expect(old.app.plane.getRunOutcome('r')).toBeUndefined();
-    expect(await run.cancel()).toBe(false);
+  });
+
+  it('can still cancel the run from there, wherever it goes on', async () => {
+    const { old, run, servers } = await atWork(untilAborted);
+    await soon(old.app.stop());
+    expect(await soon(run.cancel())).toBe(true);
     expect(await old.app.cancel('r')).toBe(false);
     await untilRunEnds(servers);
+    expect(await servers.log()).toEqual(['go', 'draft', 'run.cancelled']);
   });
 
   it('is told so by app.run, and by a start that comes too late', async () => {
@@ -71,17 +77,31 @@ describe('who waits in the process that stops', () => {
     });
   });
 
-  it('gets a stream that ends without an end of the run, and goes on in the next process', async () => {
+  it.each([
+    'at once',
+    'while it stops',
+    'later',
+  ])('gets a stream that ends without an end of the run, and goes on in the next process: %s', async (when) => {
     const servers = deployment();
     const old = await servers.start(staff('old', untilAborted));
     const next = await servers.start(staff('new', () => wait(5 * SECOND)));
     const page = open(old.app, {}, 'r');
     await waitUntil(() => expect(page.names()).toEqual(['go', 'draft']));
-    await soon(old.app.stop());
+    const stopped = old.app.stop();
+    // Whoever asks the one that stops gets an answer that is over as soon as that has stopped.
+    const early =
+      when === 'while it stops'
+        ? open(old.app, { 'last-event-id': page.lastEventId() })
+        : undefined;
+    await soon(stopped);
     await soon(page.done);
     expect(page.names()).toEqual(['go', 'draft']);
+    if (early) {
+      await soon(early.done);
+      expect(early.names()).toEqual([]);
+    }
+    if (when === 'later') await untilRunEnds(servers);
 
-    await waitUntil(async () => expect(await servers.record('r')).toMatchObject({ epoch: 2 }));
     const back = open(next.app, { 'last-event-id': page.lastEventId() });
     await soon(back.done);
     expect(back.names()).toEqual(['m4trix:run.recovered', 'done', 'm4trix:run.completed']);
