@@ -70,7 +70,7 @@ Whoever has the answer sends it with `app.reply`, with the `meta` of the questio
 
 <Snippet file="concepts/approval.mts" region="reply" title="server.ts" />
 
-`app.reply` resolves with `false` when nobody waits for the answer (any more), or when the run is not going on in this process or belongs to another user. An agent that waits is at work, so `idleTimeout` does not end the run. `maxDuration` does.
+`app.reply` resolves with `false` when nobody waits for the answer (any more), or when the run is over or belongs to another user. An agent that waits is at work, so `idleTimeout` does not end the run. `maxDuration` does.
 
 **The run has to stay alive for as long as the person thinks.** When that may take hours, end the run with the question instead, and start a new one with the answer: [Approvals](../guides/approvals.md).
 

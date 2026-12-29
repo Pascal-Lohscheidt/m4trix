@@ -138,14 +138,13 @@ The store also keeps a record of every run: which process has it, and whether it
 
 - **One run at a time in a conversation.** A message that comes to another instance [waits for its turn](../api-reference/running-network.md#with-several-servers).
 - **A request that is sent twice starts one run.** See [`idempotencyKey`](../api-reference/running-network.md#start-once).
+- **A run can be reached from every instance:** to stop it, to answer its `ask`, to follow it. See [Several processes](deployment.md#several-processes).
 - **The run of an instance that crashed goes on in another one.** What your agents have to do for that is in [Crash recovery](crash-recovery.md).
 - **Deleting a conversation ends the runs in it.**
 
 Instances find each other by the `name` of the network. Two networks with one name would end each other's runs. And when you change the name, the new instances do not see the runs that still go on under the old one: let those end first.
 
-An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). Every instance that you have started with `network.start()` also asks every 2 seconds whether there are runs to take over. That takes two small statements.
-
-**A run stays in the process that started it.** Another one cannot stop it, answer its `ask` or show it live. See [Scaling out](deployment.md#scaling-out).
+An instance that has a run says every 2 seconds that it is there. When it was silent for 30 seconds, the others take it for gone. Change that with [`lease`](../api-reference/agent-network.md#setup-options). Every instance that you have started with `network.start()` also asks every 2 seconds whether there are runs to take over. That takes two small statements. While somebody follows what other instances do, there is [a query every second](deployment.md#what-following-costs).
 
 A run of three events takes six statements, two of them for this record. There is one more each time an agent is done with an event and the run goes on, one for each [`once`](crash-recovery.md#use-once), and one before an event that an agent emits after a look into its [`inbox`](../api-reference/agent.md#inbox). The interface is `RunLedger`, see [A record of runs](../api-reference/stores.md#a-record-of-runs).
 

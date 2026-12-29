@@ -49,7 +49,7 @@ An agent that calls [`ask`](patterns.md#ask-and-wait) can get its answer from a 
 <Snippet file="guides/auth/route.ts" region="answer" title="app/api/ask/route.ts" />
 
 - **You vouch for the principal here.** `reply` does not call `auth`, so check the session first, as above.
-- **`false`** means that nobody waits for this answer in this process: there was one already, the run is over, or it belongs to somebody else. Nothing was published then.
+- **`false`** means that nobody waits for this answer: there was one already, the run is over, its server [does not answer](../api-reference/running-network.md#with-several-servers), or it belongs to somebody else. Nothing was published then.
 - **`fromJson`** throws an `InvalidEventError` when the answer does not fit its event.
 
 For an answer that may come days later there is another way, without this route: [Approvals](approvals.md).

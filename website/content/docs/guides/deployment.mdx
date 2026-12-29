@@ -1,16 +1,16 @@
 ---
 title: "Deployment"
-description: "Run agent networks in production: proxies, deploys without broken answers, several instances, Edge and serverless."
+description: "Run agent networks in production: proxies, deploys without broken answers, several processes, Edge and serverless."
 sidebarTitle: "Deployment"
 ---
 
-A network is a part of your server, so it goes wherever your [Next.js](nextjs.md) or [Express](express.md) app goes. This page is about what is different from other requests: a response may take minutes, and a run lives in one process.
+A network is a part of your server, so it goes wherever your [Next.js](nextjs.md) or [Express](express.md) app goes. This page is about what is different from other requests: a response may take minutes, and while a run goes on, it is in the memory of one process.
 
 ## Checklist
 
 | Set | Why |
 |-----|-----|
-| A [`store`](postgres-store.md), and with it a `name` | The default keeps conversations in memory: a restart deletes them, and every instance has its own |
+| A [`store`](postgres-store.md), and with it a `name` | The default keeps conversations in memory: a restart deletes them, and every process has its own |
 | [`auth`](auth-multitenant.md) with a principal | Without one, whoever knows the id of a conversation can read it |
 | `maxDuration` | A run fails after 10 minutes unless you say otherwise |
 | [`maxTokens`](error-handling-observability.md#run-limits-usage-and-budgets) | It is off by default. `maxCostUsd` too, which needs [prices](models.md#what-a-call-costs) from you |
@@ -47,7 +47,7 @@ For a chat, `chatEndpoint` takes the app that you have started, so you can stop 
 
 <Snippet file="guides/deployment/chat.ts" region="stop" title="app/api/chat/route.ts" />
 
-Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. The page may say until then that something went wrong: [What the page shows meanwhile](loop-agent.md#what-the-page-shows-meanwhile). A new message waits until the old run is over.
+Without it, answers break off in the middle, as they do when a server crashes. With a store like [Postgres](postgres-store.md), another server [carries such a run on](crash-recovery.md) after 30 seconds. See [What the page shows meanwhile](loop-agent.md#what-the-page-shows-meanwhile). A new message waits until the old run is over.
 
 ## Hosts for a chat
 
@@ -58,35 +58,58 @@ A serverless platform may freeze a function once it has answered, and may send t
 <Snippet file="guides/deployment/serverless.ts" region="route" title="app/api/chat/route.ts" />
 
 - **An answer streams as usual,** up to the time limit of the platform. Keep `maxDuration` below it.
-- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. The next message of the chat then waits for up to 30 seconds, and the answer in the middle is lost.
-- **After a reload in the middle, and for the stop button,** the request has to reach the same function. When it reaches another one, `createChat` says that it did not work. The user can write again.
-- **Leave [`follow`](loop-agent.md#what-happens-elsewhere) off.** Each open page would keep a function busy, and see only what happens in that one.
-- **Set a `store` and a `name`,** or the next function does not know the chat.
+- **When the page is left in the middle,** the answer is finished and stored. The page has it when it is opened again. Without `waitUntil`, the function may be frozen, and the run with it. Then the next function [begins the answer again](crash-recovery.md), 30 seconds later. The next message of the chat waits until that is done.
+- **Set a `store` and a `name`,** or the next function does not know the chat. With them, [any function may get a request](#several-processes), also a reload in the middle or the stop button.
+- **Leave [`follow`](loop-agent.md#what-happens-elsewhere) off.** It works, but each open page would keep a function busy.
 
 If your chat cannot live with that, run it on a server of its own. On Cloudflare, a [Durable Object](#cloudflare-workers) does the same.
 
-## Scaling out
+## Several processes
 
-**A run lives in the process that started it:** its agents, its limits, an `ask` that waits for its answer. Several instances work well as long as no request needs a run of another one:
+Several servers behind a load balancer, several processes on one machine, the functions of a serverless platform: when they share a store, they act as one. **A request may reach any of them,** and need not know where a run goes on.
 
-1. **Use a shared store,** so that every instance has the same history. With the [Postgres store](postgres-store.md#runs) and the same `name`, all instances together also have [one run at a time](../concepts/networks.md#one-run-at-a-time) in a conversation.
-2. **Send requests for the same conversation to the same instance,** by a hash of the conversation id. Session affinity is not enough: a phone and a laptop then have an instance each, and neither shows at once what the other one does. A reconnect, an answer to an agent and a request to stop need the one that has the run. A new message may go to another one.
+1. **Use a store that all of them share,** such as [Postgres](postgres-store.md#runs).
+2. **Give the network the same [`name`](../api-reference/agent-network.md#setup-options) in all of them.**
 3. **End runs that wait for a person,** see [below](#long-human-waits).
 
-What happens when a request reaches another instance:
+A run stays in the process that has begun it, with its agents. The others reach it through the store:
 
-| Request | What it gets |
+| Request to another process | What it gets |
 |---------|--------------|
-| A new message | A new run with the whole history. While a run goes on in the conversation elsewhere, it [waits for its turn](../api-reference/running-network.md#with-several-servers) |
-| The same message, [sent again](../api-reference/io-adapters.md#send-a-request-again) | No second run, but what the first one stores, up to 2 seconds late |
-| A reconnect | The stored events of the run, then `m4trix:run.failed` with the kind `run-unavailable`, for this stream only. The run itself goes on for the [`reconnectWindow`](../api-reference/io-adapters.md#resuming-a-stream-last-event-id), as if nobody had come back |
-| A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) | What is stored, but not live: events of a run on another instance come with the next event of a run on this one |
-| A request to stop | A 404 |
-| An answer to an `ask` | `reply` resolves `false` |
+| A new message | What [`whenBusy`](../api-reference/running-network.md#with-several-servers) says, as in one process: it waits for its turn, stops the run or steers it |
+| The same message, [sent again](../api-reference/io-adapters.md#send-a-request-again) | No second run, but the stream of the first one |
+| A [reconnect](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) | What was missed, then the rest of the run |
+| A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) | The events of all runs in it, wherever they go on |
+| A request to stop | The run stops, within about 4 seconds |
+| An answer to an `ask` | The agent has it within about 2 seconds |
 
-[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit) of an agent is counted per process, so three instances call a model up to three times `n` at once.
+When a process dies, another one [carries its runs on](crash-recovery.md), and a page that follows such a run keeps its stream.
 
-Live events can travel between instances through the [`transport`](../api-reference/stores.md#event-transport) option. m4trix has only one for a single process, so you would have to write it. It would not change the rest of the table: the agents of a run stay where they are.
+### What is different
+
+- **A text comes as a whole.** Only what is stored reaches other processes, 1 or 2 seconds later. The [pieces of a text](../api-reference/agent-network-event.md#transient-events) that a model is writing are not stored. So a page that comes back to another process in the middle of an answer keeps what it has, and gets the rest when the step of the model is done.
+- **A message that waits for its turn** is in the memory of its process. A page that loads the chat from another one does not see it until then, and the stop button of that page does not find it. When the process dies, [`createChat`](../api-reference/chat.md#createchat) sends its message to the next one.
+- **[`.concurrency(n)`](../api-reference/agent.md#concurrencylimit)** of an agent is counted per process, so three processes call a model up to three times `n` at once.
+- **[Secrets](../api-reference/agent-network-event.md#in-the-store-and-on-the-wire) stay where they are.** An event with an `S.Redacted` cannot be stored, so it reaches no run of another process.
+
+### What following costs
+
+A process asks the store what others do only while somebody follows it here: a page that is open with [`follow: true`](loop-agent.md#what-happens-elsewhere), a stream of a run that goes on elsewhere, `app.events()`. That is one query a second for all chats that are open in a process, and a read of each one in which something is new. A hundred pages with the same chat cost as much as one. When nobody follows, nothing is asked.
+
+### Send a chat to the same process
+
+You do not have to. But then users see each word as it is written, also after a reload and in a second tab. So do it when your load balancer can **choose the process by the id of the chat.** `createChat` has it in the URL of every request, for example `/api/chat?chat=42`:
+
+```nginx title="nginx.conf"
+upstream chat {
+  hash $arg_chat consistent;
+  server 10.0.0.1:3000;
+  server 10.0.0.2:3000;
+}
+```
+
+- **When a server is gone,** nginx takes another one for its chats. That one has all it needs.
+- **A cookie of the load balancer** ("sticky sessions") is not the same: a phone and a laptop then have a process each. That works as in the table above.
 
 ## Long human waits
 
@@ -97,11 +120,10 @@ A run that waits for a person is open as long as it waits, and a deploy cancels 
 `@m4trix/core` needs Node.js 20 or later, or a runtime with web APIs: `ReadableStream`, `AbortSignal`, `Request`, `Response`, `crypto.randomUUID`. It imports nothing of Node.js. `FetchEndpoint` makes a function from `Request` to `Response`, which most of these platforms take as it is.
 
 - **Use `network.expose`,** not `network.start`. Agents then start with the request and end with it. `chatEndpoint` needs an app that goes on: see [Hosts for a chat](#hosts-for-a-chat), and for Cloudflare [below](#cloudflare-workers).
-- **Set a `store`.** The next request may reach another process.
+- **Set a `store`.** The next request may reach another process. With a store that processes share, that also works for a reconnect, an answer to an `ask` and a request to stop: see [Several processes](#several-processes).
 - **Set `waitUntil`,** so that the function goes on after its response: `FetchEndpoint.from(api, { waitUntil })`. When a client has left, its run is cancelled after the [`reconnectWindow`](../api-reference/io-adapters.md#resuming-a-stream-last-event-id), and that is stored and traced. `waitUntil` comes from `@vercel/functions` or `cloudflare:workers`. In Next.js, use [`after`](#hosts-for-a-chat).
 - **Keep `maxDuration` below the limit of your platform.** Otherwise the platform cuts the response off, and the client gets no event that says why.
-- **A reconnect** gets the rest of a run live only when it reaches the same process.
-- **A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat)** shows live only what happens in the same process. Run it on a server of your own.
+- **A stream of a [whole conversation](streaming.md#one-stream-for-a-whole-chat)** stays open and keeps a function busy. Run it on a server of your own.
 
 ### Cloudflare Workers
 

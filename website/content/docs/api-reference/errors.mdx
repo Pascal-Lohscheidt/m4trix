@@ -44,7 +44,7 @@ When an agent fails with the `RunEndedError` of a run it began, that error is th
 | `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store, or a [`StoreTimeoutError`](#stores) |
 | `RunAbandonedError` | `abandoned` | The server of the run stopped in the middle, or was silent for too long, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash). The message says why |
 
-Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream: `RunCancelledError` (`reason`) is the error of a cancelled run, and `RunUnavailableError` the name in the last event of a stream that [cannot be resumed](io-adapters.md#resuming-a-stream-last-event-id) here.
+Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream: `RunCancelledError` (`reason`) is the error of a cancelled run, and `RunUnavailableError` the name in the last event of a stream that [cannot be resumed](io-adapters.md#resuming-a-stream-last-event-id).
 
 ## In an agent
 

@@ -211,8 +211,12 @@ export type RunningNetwork<TDeps extends LayerDef = never> = {
    * Whoever does not read, or reads slowly, holds back nobody: later it gets what the store has. Of
    * the transient events it gets those that are among the newest 1000 events. While it is read, the
    * runs in the conversation have a reader, so none is cancelled for want of one (see
-   * `reconnectWindow` of `registerSSEStream`). It sees the runs of this process. Those of another one
-   * show up with the next event of this one.
+   * `reconnectWindow` of `registerSSEStream`).
+   *
+   * With a store that several processes share, it has the runs of all of them. What another process
+   * stores comes one or two seconds later, and transient events stay in their process. That takes one
+   * query a second for all conversations that are followed in a process, and a read of each one in
+   * which something is new.
    *
    * A run that waits for its turn (see `whenBusy`) is there as `m4trix:run.queued`. That is not stored,
    * and neither is the end of a run that is stopped while it waits: they are nothing to go on `after`.

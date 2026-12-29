@@ -114,8 +114,8 @@ export const FetchEndpoint = {
      *
      * Answers a 404 `{ error: 'position_not_found' }` when the conversation does not have that event,
      * or does not have it any more (load it again), a 404 `{ error: 'conversation_not_found' }` for
-     * that of a child run, a 400 without an id, and what `auth` denies like `handler()` does. Shows
-     * the runs of this process as they go on; those of another one with the next event of this one.
+     * that of a child run, a 400 without an id, and what `auth` denies like `handler()` does. Has
+     * the runs of all processes that share the store (see `app.events`).
      */
     conversationHandler(): FetchHandler;
     /**

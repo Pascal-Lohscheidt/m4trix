@@ -689,7 +689,7 @@ export class AgentNetwork<TDeps extends DependencyLayerDef<string, unknown, S.Co
    * long as it does: what serverless and Edge functions need. In a long-running server, start the
    * network once and use `app.expose`. Returns the handle that `FetchEndpoint` and
    * `ExpressEndpoint` make a route of, and whose `cancel`, `reply` and `publish` reach the runs
-   * going on in this process.
+   * going on in this process, and in every other one that shares the store.
    *
    * @example
    * const api = network.expose(registerSSEStream({ channel: 'client', auth, triggerEvents: [Ask] }));

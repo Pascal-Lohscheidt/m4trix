@@ -56,7 +56,7 @@ To tell the client more, say so with `errorMessage`. It gets the `kind`, `name`,
 | `idle-timeout`, `max-duration` | See [Timeouts](#timeouts) |
 | `store-error` | An event could not be stored, after three tries |
 | `abandoned` | Its server stopped in the middle or was silent for too long, and no other one [can carry it on](crash-recovery.md#when-a-run-fails-after-a-crash) |
-| `run-unavailable` | Only after a reconnect: the run is not going on in this process |
+| `run-unavailable` | Only after a reconnect: the store does not know [how the run goes on](../api-reference/io-adapters.md#resuming-a-stream-last-event-id) |
 | `stream-error` | The stream broke on the server. The run itself may have gone on |
 
 ## In your own code

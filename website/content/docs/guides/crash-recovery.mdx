@@ -25,7 +25,7 @@ There is nothing to turn on. All options are in the [reference](../api-reference
 1. **The others notice it.** A server says every 2 seconds that it is there. After 30 seconds of silence it counts as gone. Change this time with [`lease`](../api-reference/agent-network.md#setup-options).
 2. **One of them takes the run,** with all runs that its agents had begun. It stores `m4trix:run.recovered`, so you see it in the history.
 3. **Agents that had finished with an event do not get it again.** All others do, in the same order as before.
-4. **The run goes on** and ends once, like any other. Its limits go on too: what it has used counts, except for what an agent used that was still at work. Only the time starts again, for `maxDuration` and for the `timeout` of an `ask`.
+4. **The run goes on** and ends once, like any other. Its limits go on too: what it has used counts, except for what an agent used that was still at work. Only the time starts again, for `maxDuration` and for the `timeout` of an `ask`. It goes on to its end also when nobody reads it.
 
 This is what an agent's logic gets when it runs again:
 
@@ -123,7 +123,7 @@ Old and new servers run side by side for a while, and a new one may get a run th
 
 - **[Transient events](../api-reference/agent-network-event.md#transient-events),** such as the pieces of a text. The agent streams them again from the start. A page can drop the old ones at `m4trix:run.recovered`, as [`createChat`](../api-reference/chat.md#createchat) does.
 - **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy).** It is only in memory. A client that [sends its request again](../api-reference/io-adapters.md#send-a-request-again) with the same key begins it, and never twice.
-- **The live stream.** The client connects again. On another server it gets what is stored, see [Scaling out](deployment.md#scaling-out).
+- **The connection.** The client connects again, to any server, and [goes on where it was](deployment.md#several-processes).
 - **Runs without a started network.** With `network.expose` alone, no server looks for runs of others. `chatEndpoint` starts its network with the first request, and looks from then on.
 
 ## Try it

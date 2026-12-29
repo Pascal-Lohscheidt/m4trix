@@ -101,7 +101,7 @@ Not every run begins on the page that shows the chat. The user has a second tab 
 
 - **Serve such pages with HTTP/2.** With HTTP/1.1 a browser has six connections to a host, for all tabs together: [Connections](deployment.md#connections).
 - **A hidden page** gives its connection back when nothing goes on in the chat. It shows what it has missed as soon as the user comes back to it. While a task is at work in the background, it keeps the connection.
-- **With several servers,** the page has to reach the one that has the run: [Scaling out](deployment.md#scaling-out).
+- **With several servers,** the page may reach any of them. What goes on at another one is shown step by step, not word by word: [Several processes](deployment.md#several-processes).
 
 ## Ask before a tool runs
 
@@ -174,7 +174,7 @@ A turn waits for its sub-agents. When a task takes minutes, let it go on without
 
 - **It has limits of its own.** What it uses does not count for the turn. Without a `maxDuration` it may take 10 minutes.
 - **One task can lead to the next** with nobody there: the model reads what came of the first one, and begins another. `maxSteps` puts an end to that, as it counts all calls of the model since the user wrote last. After that many, the model begins nothing more, and only tells what came of the tasks that were still at work.
-- **It goes on in this process only.** When the app stops, its tasks end. The agent then says nothing about them, and the page shows them as `'running'`.
+- **It goes on in the process that has begun it.** What comes of it reaches the chat all the same, wherever its next turn is. When you stop the app, its tasks end. With a [store that servers share](crash-recovery.md#set-it-up), the agent says so on another server. Otherwise it says nothing about them, and the page shows them as `'running'`.
 - **Without anybody to tell, the turn waits** as if there were no `background`: in a sub-agent, in [code](tool-sources.md#code-that-calls-tools), and in an agent you write yourself. That one can [begin the work itself](sub-agents.md#work-that-outlives-the-run).
 - **When you delete the chat** with [`app.deleteConversation`](../api-reference/stores.md#delete-a-conversation), its tasks end too.
 
@@ -309,11 +309,10 @@ This is what becomes of the rest of the turn:
 
 ### What the page shows meanwhile
 
-Another server takes the turn after 30 seconds, or after your [`lease`](../api-reference/agent-network.md#setup-options). The page connects again at once, and gives up after a few seconds when nobody has the turn yet. Then it has the `status: 'failed'`, and `error.failure.kind` is `'run-unavailable'`. Tell the user that the answer is still to come.
+Another server takes the turn after 30 seconds, or after your [`lease`](../api-reference/agent-network.md#setup-options). Until then the page shows what it has, with the `status: 'running'`. It connects again by itself, to any server that shares the store. When the turn goes on, the page drops the half answer and shows the new one.
 
-- **With [`follow: true`](#what-happens-elsewhere)** the page goes on by itself as soon as its server has taken the turn.
-- **Without it,** the page goes on when the user comes back to it, or when you call `reload()`.
-- **When the page has reached another server than the one with the turn,** it cannot follow it. The answer is there when the chat is loaded again: [Scaling out](deployment.md#scaling-out).
+- **At the server that has taken the turn,** the page shows each word as it is written. At another one it shows each step once it is done: [Several processes](deployment.md#several-processes).
+- **When the page reaches no server** for about a minute, it has the `status: 'failed'`. It goes on when the user comes back to it, or when you call `reload()`.
 
 ## When something fails
 

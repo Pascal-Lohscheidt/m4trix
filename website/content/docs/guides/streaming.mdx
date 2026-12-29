@@ -104,13 +104,13 @@ Go on reading after `stop()`: the stream ends with `m4trix:run.cancelled` and th
 | Answer | When |
 |--------|------|
 | 200 `{ "cancelled": true }` | This request stopped the run |
-| 404 `{ "error": "run_not_found" }` | No such run is going on here: it is unknown, its request has not arrived yet, it is over, or it belongs to somebody else |
+| 404 `{ "error": "run_not_found" }` | No such run is going on: it is unknown, its request has not arrived yet, it is over, or it belongs to somebody else |
 | 400 | The request names no run, or two different ones in body and query |
 | 401, 403 | `auth` refused it, as it would refuse a stream |
 
 - **Who may stop a run.** `auth` is asked for this request too, and only the principal a run belongs to can stop it. Without a principal, everybody whom `auth` lets in can stop any run whose id they know. So return one, see [Auth and tenants](auth-multitenant.md).
 - **Before the first event** the client does not know the id. Let it choose the id then: send it along, read it with `FetchEndpoint.from(api, { requestToRunId })`, and stop with the same one. It has to be a new one for every request. A request to stop that overtakes the start of the run gets a 404; send it again.
-- **One process.** A run is found where it is going on. With several servers, send the request to the right one, see [Scaling out](deployment.md#scaling-out).
+- **With several servers** the request may reach any of them, when they [share a store](deployment.md#several-processes). The run then stops within about 4 seconds.
 - **From your own code** on the server: `await api.cancel(runId, { principal: { id: user.id } })`. It resolves `true` when it stopped the run.
 
 ## One stream for a whole chat

@@ -203,7 +203,7 @@ export class RunLimitExceededError extends Error {
  * separate event. `invalid-emit`: an agent (or one of its tools) emitted an event it does not
  * declare, with a payload its schema rejects, or to channels that do not accept it
  * (`EmitValidationError`). `run-unavailable`: only on a resumed SSE stream (never stored), for a
- * run this server neither runs nor has a run-end event of (see `RunUnavailableError`).
+ * run of which nobody knows how it goes on (see `RunUnavailableError`).
  * `stream-error`: only on an SSE stream (never stored) the server failed to keep writing; the
  * run itself may have gone on (see `streamFailedEnvelope`). `abandoned`: the process that had the
  * run is gone (see `RunAbandonedError`).
@@ -534,9 +534,11 @@ export class RunLostError extends Error {
 }
 
 /**
- * A resumed SSE stream's run is not running on this server, and its history has no run-end event:
- * it runs on another instance, or its server stopped before it ended. Sent to that stream only
- * (as `m4trix:run.failed`, kind `run-unavailable`, without an SSE id); never stored.
+ * A resumed SSE stream's run is not running on this server, and the store does not know how it goes
+ * on: its history has no run-end event, and there is no record of the run. That is so when the store
+ * has no `runs` (see `AgentNetworkStore`), and the server of the run stopped before the end or is
+ * another one. Sent to that stream only (as `m4trix:run.failed`, kind `run-unavailable`, without an
+ * SSE id); never stored.
  */
 export class RunUnavailableError extends Error {
   readonly _tag = 'RunUnavailableError';

@@ -43,7 +43,7 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 
 Any other error goes to your server. How large a request may be is up to your server as well: m4trix sets no limit.
 
-Servers that share a store answer the messages of a chat [one after the other](running-network.md#with-several-servers), wherever they arrive. But a run can only be followed live and stopped where it goes on. So send the requests of a chat to the same server: [Scaling out](../guides/deployment.md#scaling-out).
+Servers that share a store act as one: each request may reach any of them. Only a message that waits is known to its own server alone. See [Several processes](../guides/deployment.md#several-processes).
 
 ### The stream of the whole chat
 
@@ -56,7 +56,7 @@ It has the events of all runs in the chat, whoever begins them, and stays open b
 
 It has two things on top of the [events of the runs](io-adapters.md#wire-format), and `applyChatEvent` knows both:
 
-- **`m4trix:chat.runs`** is always the first event. Its payload `{ running, waiting }` has the ids of the runs that go on and of those that wait. When you show a message that waits, and its run is not among them any more, load the chat again: it may have been stopped while you were away. The event comes once more when this server takes over the run of one that died.
+- **`m4trix:chat.runs`** is always the first event. Its payload `{ running, waiting }` has the ids of the runs that go on, on any server, and of those that wait on this one. When you show a message that waits, and its run is not among them any more, load the chat again: it may have been stopped while you were away. The event comes once more when a server takes over the run of one that died.
 - **`m4trix:run.queued`** has what waits as `event` in its payload, so every page can show a message that has not had its turn yet.
 
 Whoever reads it counts as a reader of every run in the chat, so these go on. `auth` is asked when it opens, and [not again](io-adapters.md#ask-auth-again). Each open stream is a connection: see [Connections](../guides/deployment.md#connections). What the server answers in each case is that of a [`conversationHandler`](io-adapters.md#conversationhandler).
@@ -116,8 +116,8 @@ It makes no request before the first `subscribe` or `send`, so you can create it
 
 - **What is written during a reload or a lost connection** is not shown until the step of the model is done. Then the whole text comes.
 - **A run that this page has not begun** is shown when the user comes back to the page, unless you set `follow: true`. When this page sends a message while such a run goes on, it shows that run too.
-- **A run on another server** is not shown live, also with `follow: true`: see [Scaling out](../guides/deployment.md#scaling-out).
-- **A message that waits is in no store yet.** When the server stops then, and the page that sent it is closed, it is lost.
+- **What is written on another server** is shown when the step of the model is done, not word by word: see [Several processes](../guides/deployment.md#several-processes).
+- **A message that waits is in no store yet.** When the server stops then, and the page that sent it is closed, it is lost. A page that comes to another server can neither see nor stop it before its turn.
 - **With `whenBusy: 'steer'`** a message can be there twice for a moment, until the page has the answer to its request.
 - **A chat is loaded as a whole.** There are no pages of older messages.
 - **What sub-agents do** (`children: true`) is shown live only.

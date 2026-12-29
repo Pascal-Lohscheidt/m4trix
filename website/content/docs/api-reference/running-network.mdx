@@ -50,7 +50,7 @@ A network can be started more than once. The apps then share the [store](stores.
 | `maxAttempts` | `3` | After how many crashes in a row a run fails that got no further in any of them, with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
 | `poll` | `'2 seconds'` | How often the app looks for such runs. It looks more often with a [`lease`](agent-network.md#setup-options) below 10 seconds: five times in a `lease` |
 
-`recovery: false` turns it off: this app takes over no runs. One that is in the way of a new run in its conversation ends as `abandoned`. Without a store that several servers share, there is nothing to carry on, and nothing is looked for.
+`recovery: false` turns it off: this app takes over no runs. One that is in the way of a new run, or that somebody follows here, ends as `abandoned`, also when another server would carry it on. So set it the same way on all of them. Without a store that several servers share, there is nothing to carry on, and nothing is looked for.
 
 ## `run`
 
@@ -120,7 +120,7 @@ A webhook may call you twice, and a job may be tried again. Name what it is abou
 - **Which starts have the same key.** Only those of the same principal and the same `contextId`. Starts without a `contextId` share their keys with each other.
 - **Use a new key for everything that is to happen.** A key can be used again when its conversation was deleted, or when the first start was refused or stopped before it began. After a run that failed it cannot: you get the failed run.
 - **How long a key counts:** as long as the store has the conversation of the run. The default store forgets it 30 minutes after its last event, and with a restart. A webhook may come again much later: use a store that lasts, such as [Postgres](../guides/postgres-store.md).
-- **With several servers,** it holds for all of them when they [share a store](#with-several-servers). A run in another process has its `outcome()` and its stored events, which come up to 2 seconds late. `cancel()` is `false` there.
+- **With several servers,** it holds for all of them when they [share a store](#with-several-servers). The handle of a run on another server works like any other. Only its events come up to 2 seconds late, without the transient ones.
 
 For requests there is the header [`Idempotency-Key`](io-adapters.md#send-a-request-again).
 
@@ -168,18 +168,20 @@ You can set it for all runs in the [setup options](agent-network.md#setup-option
 - **Order.** Events that steer are read in the order they came. When an `'interrupt'` comes after them, they are stopped with the run, and stored.
 - **`complete()` ends the run at once,** also for an agent that has just got the event. Nobody can tell that an agent will call it, so end runs with `endsOn` when messages steer them.
 
-It works across the requests of one `AgentNetwork` object, also without an app. While the run that goes on is [on another server](#with-several-servers), `'steer'` waits as `'queue'` does, and then begins a run. The same goes for a run that an agent begins.
+It works across the requests of one `AgentNetwork` object, also without an app, and across [servers that share a store](#with-several-servers). For a run that an agent begins, `'steer'` waits as `'queue'` does.
 
 ### With several servers
 
-Servers that share a store with a [record of runs](stores.md#a-record-of-runs), such as [Postgres](../guides/postgres-store.md#runs), take turns as well. The network has the same [`name`](agent-network.md#setup-options) on all of them. Some things are different when the run that goes on is on another server:
+Servers that share a store with a [record of runs](stores.md#a-record-of-runs), such as [Postgres](../guides/postgres-store.md#runs), act as one. The network has the same [`name`](agent-network.md#setup-options) on all of them. `whenBusy`, [`reply`](#reply), [`cancel`](#cancel) and the handles of runs then work wherever the run goes on. What is different when it is on another server:
 
-- **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next.
-- **`'interrupt'` and `'steer'`** wait, as `'queue'` does. A run is only stopped or steered on its own server.
+- **A run that waits** looks every 2 seconds whether it is its turn. When runs wait on several servers, the one that looks first is next. Only its own server knows it, so only that one can cancel it before its turn.
+- **`'interrupt'`, `'steer'`, `cancel` and `reply`** send a message through the store. The other server gets it within 2 seconds.
+- **When that server does not answer** for 6 seconds, `cancel` resolves with `true`: the store has the request, and the run ends once its server is back, or another one takes it over. `reply` resolves with `false`, and the answer is not taken later either. Send it again.
+- **An event with a [secret](agent-network-event.md#in-the-store-and-on-the-wire)** cannot go through the store. `reply` rejects with a `NonJsonPayloadError`, and `'steer'` waits as `'queue'` does.
 - **When a server is gone,** another one [carries its runs on](../guides/crash-recovery.md), 30 seconds after its last sign of life. You can set this time with [`lease`](agent-network.md#setup-options). A run that waits begins after that. When no app does that, because [`recovery`](#recovery) is off or there is only `network.expose`, the run that waits ends the old one, as `failed` with the kind [`abandoned`](io-adapters.md#run-lifecycle).
 - **A server that was only away,** for example paused, finds that it has lost its runs when it is back. It writes nothing more in them. Its agents are stopped, and an `error` in the [log](../guides/observability.md#logger) names the run.
 
-So nothing goes wrong when requests of one conversation reach several servers. But to stop a run, to answer its `ask` or to see it live, a request has to reach the server of the run: see [Scaling out](../guides/deployment.md#scaling-out).
+So the requests of a conversation may reach any server. What a page then sees, and what that costs, is in [Several processes](../guides/deployment.md#several-processes).
 
 With a store that has no record of runs, only the runs of one `AgentNetwork` object take turns.
 
@@ -189,13 +191,13 @@ Answers an agent that waits in [`ask`](agent.md#ask):
 
 <Snippet file="guides/reference/running.ts" region="reply" title="approve.ts" />
 
-The first argument is the `meta` of the event it asked with, as your client got it. It resolves with `true` when an `ask` that still waited took the event. With `false`, nothing was published: somebody has answered already, the `ask` was given up, there is no such run in this process, or it belongs to somebody else. It rejects with an `InvalidEventError` for an event that is not valid.
+The first argument is the `meta` of the event it asked with, as your client got it. It resolves with `true` when an `ask` that still waited took the event. With `false`, nothing was published: somebody has answered already, the `ask` was given up, the run is over, its server [does not answer](#with-several-servers), or it belongs to somebody else. It rejects with an `InvalidEventError` for an event that is not valid.
 
 Pass the `principal` that your own login gave you, and never one from the request. See [Answer an agent from outside](../guides/auth-multitenant.md#answer-an-agent-from-outside).
 
 ## `cancel`
 
-`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run in this process, that it is over or being stopped already, or that it belongs to somebody else. A run that [waits for its turn](#when-the-conversation-is-busy) is found as well.
+`await app.cancel(runId, { principal })` stops a run: the `signal` of its agents aborts, they may [finish](../guides/error-handling-observability.md#finish-after-a-stop), and it ends as `cancelled` with the reason `requested`. `false` means that there is no such run, that it is over or being stopped already, or that it belongs to somebody else. A run that [waits for its turn](#when-the-conversation-is-busy) is found as well.
 
 For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 
@@ -225,7 +227,7 @@ For a stop button there is a [ready handler](io-adapters.md#cancelhandler).
 - **Payloads are values,** as agents get them. Those of the history are in their JSON form.
 - **Reading slowly holds up no run.** You get all stored events later, and those transient ones that are among the newest 1000 events.
 - **While you read, the runs in the conversation have a reader.** None is cancelled because its client has left, see [`reconnectWindow`](io-adapters.md#resuming-a-stream-last-event-id).
-- **It sees the runs of this process.** What other processes store comes with the next event from here.
+- **It has the runs of all servers that share the store.** What another one stores comes 1 or 2 seconds later, and its transient events do not come. See [What following costs](../guides/deployment.md#what-following-costs).
 
 Reading rejects with a [`PositionNotFoundError`](errors.md#runs) when the conversation does not have the event of `after`. It also does when the conversation is deleted or expires while you read. When the store fails several times in a row, it rejects with that error.
 
@@ -242,7 +244,7 @@ Starts no more runs, waits for those that are going on, and frees everything:
 <Snippet file="guides/reference/running.ts" region="stop" title="server.ts" />
 
 - **`drain`** is how long to wait for the runs that go on. By default not at all: they are cancelled, with the reason `shutdown`. Agents then have up to 5 seconds to [finish](../guides/error-handling-observability.md#finish-after-a-stop).
-- **[Detached runs](agent.md#detached-runs)** are runs like all others. One that ends during `drain` is still told to a run that goes on in its conversation. Otherwise nobody is told, and a warning in the log says so.
+- **[Detached runs](agent.md#detached-runs)** are runs like all others. One that ends during `drain` is still told to a run that goes on in its conversation. Otherwise another server tells it, when they [share a store](#with-several-servers). When there is none, nobody is told, and a warning in the log says so.
 - **The process is not needed after that.** Other servers can take over its [place in a conversation](#with-several-servers) at once.
 - **After the runs** it waits up to 5 seconds more until their traces are written and their streams are sent.
 - **A second call** returns the same promise. With a shorter `drain` it ends the first one sooner.

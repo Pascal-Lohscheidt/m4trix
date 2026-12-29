@@ -259,12 +259,15 @@ It gets the stored events it missed, and then the rest live. Transient events ar
 | goes on here | What was missed, then live |
 | [waits for its turn](running-network.md#when-the-conversation-is-busy) here | Its place in the line, then live |
 | is over | What was missed, with how it ended |
-| goes on in another process | What is stored, then `m4trix:run.failed` with the kind `run-unavailable`. The run goes on |
-| was cut off, because its server is gone | The same, until another server [carries the run on](../guides/crash-recovery.md). When that is the one you ask, it goes on live |
+| goes on in another process | What was missed, then each stored event, 1 or 2 seconds later. No transient ones |
+| waits in another process | 404. [Send the request again](#send-a-request-again), with the same key |
+| was cut off, because its server is gone | What was missed. The stream stays open, and goes on when another server [carries the run on](../guides/crash-recovery.md) |
 | cannot be read, because the store fails | The stream closes without an event, and the client comes back |
 | is unknown, has expired, or belongs to somebody else | 404, and `EventSource` stops trying |
 
-A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. For a run that [waits](running-network.md#when-the-conversation-is-busy) it begins when it has its turn. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`. Only readers on the server of the run count. For more than one server see [Scaling out](../guides/deployment.md#scaling-out).
+A run without a reader goes on for the `reconnectWindow`. The window starts again each time its last reader leaves. For a run that [waits](running-network.md#when-the-conversation-is-busy) it begins when it has its turn. When it is over, the run is cancelled, with the reason `client-abort` or `stream-closed`.
+
+**With several processes** the store has to have a [record of runs](stores.md#a-record-of-runs), as Postgres does. Without one, a process knows nothing of the runs of others: the stream gets what is stored, and then `m4trix:run.failed` with the kind `run-unavailable`, although the run goes on. With one, readers in other processes count as well. The process of the run hears of them every few seconds, so make the `reconnectWindow` 5 seconds or longer. See [Several processes](../guides/deployment.md#several-processes).
 
 ## Run lifecycle
 
@@ -298,7 +301,7 @@ The `kind` of the error in `m4trix:run.failed` says why the run failed:
 | `limit-exceeded` | `error.limit` is `depth`, `events`, `runs`, `tokens` or `cost`, and `error.max` the limit |
 | `store-error` | An event could not be stored |
 | `abandoned` | Its server stopped in the middle, or was silent for too long, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash). The message says why |
-| `run-unavailable`, `stream-error` | Only this stream ended: there is nothing to [resume](#resuming-a-stream-last-event-id) here, or the server could not go on writing it |
+| `run-unavailable`, `stream-error` | Only this stream ended: the store does not know how the run goes on that was to be [resumed](#resuming-a-stream-last-event-id), or the server could not go on writing the stream |
 
 - **`usage`** is in the payloads of the first three once an agent has [reported](../guides/error-handling-observability.md#run-limits-usage-and-budgets) some. It includes the child runs, so to add up several runs, leave out those with a `meta.parentRunId`.
 - **They go to every channel,** and so to the client. With [`events`](#registerssestream-options) you choose: of these eight, only `m4trix:run.queued` and how the run ended are then sent in any case.
@@ -334,7 +337,7 @@ For an id in the path, say where it is: `cancelHandler({ requestToRunId: (reques
 | Status | When |
 |--------|------|
 | 200 `{ "cancelled": true }` | This request stopped it |
-| 404 `{ "error": "run_not_found" }` | No such run goes on or [waits](running-network.md#when-the-conversation-is-busy) in this process, or it belongs to somebody else |
+| 404 `{ "error": "run_not_found" }` | No such run goes on, none [waits](running-network.md#when-the-conversation-is-busy) in this process, or it belongs to somebody else |
 | 400 | No run id, or two different ones |
 | 403 `{ "error": "cross_origin", … }` | It came from a [page on another origin](#pages-on-another-origin), as a `GET`, or as a `POST` without JSON. A `DELETE` works, once you have let the origin in |
 | what `auth` says | `auth` refused |
@@ -359,12 +362,12 @@ A route for `GET` that streams a whole conversation: the events of all runs in i
 
 - **It has what the streams of its runs have:** the events of the `channel`, as `events`, `children` and `errorMessage` say, with the same ids. How a run ended is always sent, and `meta.runId` says which one it was.
 - **It goes on between runs,** until the client leaves or the app stops. After `app.stop()` the client comes back, to the next process.
-- **A run that [waits for its turn](running-network.md#when-the-conversation-is-busy)** is there as a `m4trix:run.queued`, which has no `id`, also when you have named `events`.
+- **A run that [waits for its turn](running-network.md#when-the-conversation-is-busy)** in this process is there as a `m4trix:run.queued`, which has no `id`, also when you have named `events`.
 - **It counts as a reader** of all runs in the conversation. The `reconnectWindow` of a run begins when the last one has left.
 - **A conversation without events** is a silent stream and no 404. So is one that belongs to somebody else.
 - **When the conversation is deleted** or its events expire, the stream closes with the next event. The client comes back and gets the 404.
 - **When the store fails,** the stream closes, without a `m4trix:run.failed`. The client comes back until it can be read again, and misses nothing that is stored. Only a request without a position fails with the error of the store.
-- **It shows the runs of this process live.** What another one stores comes with the next event from here, or when the client comes back.
+- **It has the runs of all processes that share the store.** What another one stores comes 1 or 2 seconds later, and its transient events do not come. See [Several processes](../guides/deployment.md#several-processes).
 - **It works with `network.expose` too.** Only a run [without a stream](#start-without-a-stream) needs an app.
 
 ### Ask `auth` again

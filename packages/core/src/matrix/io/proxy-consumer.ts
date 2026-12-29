@@ -124,6 +124,11 @@ export type SseProxyConsumerOptions<
    * A run that waits for its turn (see `whenBusy`) needs no reader until then. If nobody has read the
    * conversation for this long when its turn comes, its event is stored, and it is cancelled before an
    * agent begins.
+   *
+   * With a store that several processes share, who reads in another process counts as well. The
+   * process of the run hears of that every few seconds, so with less than 5 seconds a run may be
+   * cancelled while its client goes on in another process. A run that another process carries on after
+   * a crash goes on without a reader.
    */
   reconnectWindow?: Duration.Input;
   /**

@@ -40,8 +40,8 @@ export type BusyPolicy = 'queue' | 'reject' | 'interrupt' | 'steer' | 'parallel'
  * it (`ctx.run`, `ctx.start`) in the conversation of its own run. One that an agent starts in another
  * conversation never steers: there `'steer'` is `'queue'`.
  *
- * Processes that share a store with `runs`, such as `createPostgresStore`, take turns as well. For a
- * run that goes on in another process, `'interrupt'` and `'steer'` wait as `'queue'` does.
+ * It does not matter where the other run goes on: processes that share a store with `runs`, such as
+ * `createPostgresStore`, act as one. A run of another process hears of it within two seconds.
  */
 export type WhenBusy = BusyPolicy | ((event: Envelope) => BusyPolicy);
 
