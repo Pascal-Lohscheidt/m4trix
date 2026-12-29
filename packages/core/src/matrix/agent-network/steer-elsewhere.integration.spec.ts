@@ -12,6 +12,7 @@ import { letTimePass } from './fake-clock.spec-helper.js';
 import { createDoor } from './processes.spec-helper.js';
 import type { RunData } from './run-data.js';
 import { RunEndedError, RunIdInUseError } from './run-errors.js';
+import type { RunRequest } from './run-messages.js';
 import type { StartRunOptions } from './run-options.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { breakableConnection, connectionTo } from './stores/connection.spec-helper.js';
@@ -905,23 +906,10 @@ describe('a message that steers elsewhere, and what else there is', () => {
     expect((await logOf(shared)).filter((it) => it.includes('say 2'))).toEqual(['1 say 2']);
   });
 
-  it('is told once when it is cancelled while a run in its own process gets it', async () => {
-    const hasIt = createDoor();
-    const hasSaid = createDoor();
-    /** The store has the message in the run, and says so only to who takes it back. */
-    const slow = changeRuns(({ open }) => ({
-      open: async (run) => {
-        const { takenBy, withdrawn } = run.data as RunData;
-        const answer = await open(run);
-        if (takenBy) {
-          hasIt.open();
-          await hasSaid.opened;
-        }
-        if (withdrawn) setTimeout(hasSaid.open, 1);
-        return answer;
-      },
-    }));
-    const { one, other } = await twoProcesses({}, slow);
+  /** A page sends `2` to a process, which begins a run besides that can take it. */
+  const sentToOther = async (wrap: (store: AgentNetworkStore) => AgentNetworkStore) => {
+    const processes = await twoProcesses({}, wrap);
+    const { one, other } = processes;
     const events: Envelope[] = [];
     const body = JSON.stringify({ text: '2' });
     const headers = { 'content-type': 'application/json' };
@@ -932,6 +920,30 @@ describe('a message that steers elsewhere, and what else there is', () => {
     });
     await until(() => expect(waitingIn(one)).toEqual(['2']));
     await other.app.start(say('3'), { contextId, whenBusy: 'parallel' });
+    return { ...processes, events, reading };
+  };
+
+  it('is told once when it is cancelled while a run in its own process gets it', async () => {
+    const hasIt = createDoor();
+    const hasSaid = createDoor();
+    /** The store has the message in the run, and says so only to who takes it back. */
+    const slow = changeRuns(({ open, send }) => ({
+      open: async (run) => {
+        const { takenBy, withdrawn } = run.data as RunData;
+        const answer = await open(run);
+        if (takenBy) {
+          hasIt.open();
+          await hasSaid.opened;
+        }
+        if (withdrawn) setTimeout(hasSaid.open, 1);
+        return answer;
+      },
+      send: async (of, runId, message) => {
+        if ((message.body as RunRequest).kind === 'cancel') await hasIt.opened;
+        return send(of, runId, message);
+      },
+    }));
+    const { one, other, events, reading } = await sentToOther(slow);
     const cancelling = other.app.cancel('mine');
     other.release('3');
     await soon(hasIt.opened);
@@ -942,6 +954,28 @@ describe('a message that steers elsewhere, and what else there is', () => {
     expect(names(events)).toEqual(['m4trix:run.queued', 'say', 'said', 'm4trix:run.completed']);
     one.releaseAll();
     await expectNothingLeft(one, other);
+  });
+
+  it('is cancelled by who has asked for it, also when a run in its own process was to get it', async () => {
+    /** That run asks for it when the other process has just taken it back. */
+    const late = changeRuns(({ open, get }) => ({
+      open: async (run) => {
+        if ((run.data as RunData).takenBy) {
+          await vi.waitFor(async () => expect((await get(run.key, 'mine'))?.open).toBe(false));
+        }
+        return open(run);
+      },
+    }));
+    const { shared, one, other, events, reading } = await sentToOther(late);
+    const cancelling = other.app.cancel('mine');
+    other.releaseAll();
+    expect(await soon(cancelling)).toBe(true);
+    await soon(reading);
+    expect(names(events)).toEqual(['m4trix:run.queued', 'm4trix:run.cancelled']);
+    one.releaseAll();
+    await expectNothingLeft(one, other);
+    expect(other.heard).toEqual(['3']);
+    expect((await logOf(shared)).filter((line) => line.endsWith('say 2'))).toEqual([]);
   });
 
   it('waits where it was sent when that process cannot read it', async () => {

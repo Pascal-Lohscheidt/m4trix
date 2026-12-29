@@ -1054,7 +1054,11 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
       Effect.suspend(() => {
         if (run.outcome) return Effect.void;
         const meta = { runId, contextId: earlier.contextId };
-        if (earlier.withdrawn) return endRun(meta, cancelled(earlier.withdrawn));
+        if (earlier.withdrawn) {
+          // By a cancel of this process: that one ends it, and says so to who asked for it.
+          if (run.place?.isBeingWithdrawn()) return Effect.void;
+          return endRun(meta, cancelled(earlier.withdrawn));
+        }
         run.earlier = earlier;
         if (earlier.isTaker && earlier.startId === start.id) {
           const taker = { runId: earlier.runId, contextId: earlier.contextId };

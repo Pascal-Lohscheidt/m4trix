@@ -238,6 +238,7 @@ export type RunPlace = {
    * the store fails it is tried again, and nobody waits for that.
    */
   readonly withdraw: (reason: RunCancelledPayload['reason']) => Promise<EarlierRun | undefined>;
+  readonly isBeingWithdrawn: () => boolean;
 };
 
 /** A run as somebody asks for it who may know no more than its id. */
@@ -346,7 +347,6 @@ type Place = RunPlace & {
   readonly isSent: () => boolean;
   /** It is known what has become of its event, so others may forget it. */
   readonly decide: () => void;
-  readonly isBeingWithdrawn: () => boolean;
   /** Tells other processes that they need not wait for a run to take its event any more. */
   readonly forgetCopies: () => void;
   /** What the ledger is to know of the run. */
