@@ -70,6 +70,20 @@ describe('toM4trixTracer', () => {
     });
   });
 
+  it('records whose run it is, when it is told to', async () => {
+    for (const captureUser of [true, false, undefined]) {
+      const { tracer, structure } = setup();
+      const network = toM4trixTracer(tracer, { captureUser });
+      await network.onRunStart({ ...firstRun, principalId: 'user-1' });
+      await network.onRunStart({ ...firstRun, runId: 'run-2' });
+      await network.onRunEnd({ runId: 'run-1', contextId: 'ctx-1' });
+      await network.onRunEnd({ runId: 'run-2', contextId: 'ctx-1' });
+
+      expect(structure.trace('run-1')?.userId).toBe(captureUser ? 'user-1' : undefined);
+      expect(structure.trace('run-2')).not.toHaveProperty('userId');
+    }
+  });
+
   it('gives a detached run a trace of its own, which says what began it', async () => {
     const { tracer, structure } = setup();
     const network = toM4trixTracer(tracer, { name: 'support-bot', labels: { source: 'prod' } });

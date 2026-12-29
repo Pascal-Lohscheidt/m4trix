@@ -72,6 +72,8 @@ export type NetworkRunStart = {
   contextId: string;
   /** The name of the event that the run begins with. */
   event: string;
+  /** Whose run it is: the `id` of its principal. An anonymous run has none. */
+  principalId?: string;
   /**
    * The run goes on here: the process that had it is gone, or has handed it over. That one may have
    * recorded a part of its trace already, under the same `runId`.

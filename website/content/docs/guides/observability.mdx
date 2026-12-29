@@ -85,7 +85,7 @@ Send them to a collector for OpenTelemetry, which many monitoring services have:
 
 Pass `traces` as the `structureStoreAdapter`, and call `await traces.drainExports()` before the process ends. [Go to production](production.md#the-route) has the whole file.
 
-- **The collector gets** the runs, agents, tools and model calls with their times, tokens, costs and errors, and the id of the chat. It does not get prompts and answers.
+- **The collector gets** the runs, agents, tools and model calls with their times, tokens, costs and errors, and the id of the chat. It does not get prompts and answers. With `toM4trixTracer(tracer, { captureUser: true })` it gets the `id` of the principal too, as `user.id`.
 - **The files are still written,** and nothing deletes them. Put them where a new container begins without them, such as `/tmp`, or delete old ones with a job.
 
 To keep the prompts and answers as well, and to look at them with the viewer, take the [adapters for AWS](../tracing/overview.md), or [write your own](../tracing/custom-stores.md).

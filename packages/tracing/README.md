@@ -466,7 +466,8 @@ const network = AgentNetwork.setup(setup, {
 Each network run becomes a trace whose `sessionId` is the run's context id. Agent invocations
 nest under it (with the triggering event as input), spans started through the agent's `tracing`
 scope nest under the agent (LLM spans read usage and model from their output message), and
-published events are recorded on the run (`captureEvents: false` turns that off). Inside an agent,
+published events are recorded on the run (`captureEvents: false` turns that off). With
+`captureUser: true` the `id` of the run's principal is the trace's `userId`. Inside an agent,
 `tracer.childOf(tracing.runId)` nests LangChain calls under the agent span. A run an agent begins with
 `run` or `start` is no trace of its own: it nests under the invocation that began it, so one trace
 shows the whole tree and its cost (its own context id is in `metadata.contextId`). A run cancelled by

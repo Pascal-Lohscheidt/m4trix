@@ -426,6 +426,7 @@ export const createRunStarter = (own: {
           tracer.onRunStart({
             ...meta,
             event: event.name,
+            ...principalMeta(principal),
             ...begun?.trace,
             ...(resumed && { resumed: true }),
           }),

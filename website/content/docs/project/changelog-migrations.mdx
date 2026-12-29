@@ -267,7 +267,7 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 | `plane.subscribe(channel)`, to follow a run | `for await (const event of run.events([Answer]))`. Without a list you get the events of all channels, with the first and the last one |
 | `plane.publishAndAwait(channels, event, match, { timeout })` | `await app.run(Question.make({ text }), { until: Answer, contextId })` outside of the network, [`ask`](#waiting-for-a-reply) in an agent. For the `timeout`, set `maxDuration`. When no agent listens, it rejects at once with a `NoListenerError` |
 | `plane.history(scope)` in a route | `app.history({ contextId, principal })` |
-| `plane.publish(…)` of a reply that an agent waits for | `await app.reply(request.meta, Reply.make(…), { principal })`. The handle of `app.expose()` has the same `reply`. Its `publish(event, { target: 'channel', meta })` still works, with `runId`, `contextId` and `correlationId` of the request in `meta`, but not with its `eventId` |
+| `plane.publish(…)` of a reply that an agent waits for | `await app.reply(request.meta, Reply.make(…), { principal })`. The handle of `app.expose()` has the same `reply`. Its `publish(event, { target: 'channel', meta: request.meta })` still works |
 | `network.run()` in an Effect program | `network.startScoped()`. It gives the app, whose plane is `app.plane` |
 | `network.run({ capacity })` | `network.start({ mailboxCapacity })` |
 | the type `NetworkRunOptions` | `NetworkStartOptions` |

@@ -55,6 +55,7 @@ For `@m4trix/core` agent networks, `toM4trixTracer(tracer, options?: M4trixTrace
 - `name?: string` — root run name (default `'agent-network'`)
 - `projectId?: string`
 - `captureEvents?: boolean` — default `true`
+- `captureUser?: boolean` — default `false`: record the `id` of the run's principal as `userId` of the trace. `listTraces({ userId })` filters by it, and an OpenTelemetry collector gets it as `user.id`
 - `labels?: TraceLabels | Record<string, LabelValue | null | undefined>` — record-time labels applied to each network run's root trace
 
 Pass what it returns to the network as `networkTracer`, see [Traces](../guides/observability.md#traces).

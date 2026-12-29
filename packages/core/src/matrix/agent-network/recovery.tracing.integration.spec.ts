@@ -127,6 +127,30 @@ describe('what a tracer is told of a run whose process is gone', () => {
     expect(next.ended.sort()).toEqual(['own ok', 'part ok', 'top ok']);
   });
 
+  it('says whose they are, in each process', async () => {
+    const servers = deployment();
+    const [first, next] = [recorder(), recorder()];
+    const one = await servers.start(
+      team(() => new Promise(() => {})),
+      { networkTracer: first.networkTracer },
+    );
+    await one.app.start(Go.make({}), { contextId, runId: 'top', principal: { id: 'ada' } });
+    await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
+    one.kill();
+    await servers.start(
+      team(() => {}),
+      { networkTracer: next.networkTracer },
+    );
+    await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+
+    expect(next.ended.sort()).toEqual(['own ok', 'part ok', 'top ok']);
+    for (const { started } of [first, next]) {
+      expect([...started.values()].map(({ principalId }) => principalId)).toEqual(
+        Array.from({ length: 3 }, () => 'ada'),
+      );
+    }
+  });
+
   it('says so before it says anything of what goes on in it, the outer run first', async () => {
     const servers = deployment();
     const [first, next] = [recorder(), recorder({ answersAfter: 200 })];
@@ -207,14 +231,15 @@ describe('what a tracer is told of a run whose process is gone', () => {
       return { servers, first, next, principal, networkTracer: next.networkTracer };
     };
     const begunBy = { runId: 'top', agentId: 'boss' };
+    const principalId = 'ada';
     const asBefore = {
-      top: { runId: 'top', contextId, event: 'go', resumed: true },
+      top: { runId: 'top', contextId, principalId, event: 'go', resumed: true },
       part: {
-        ...{ runId: 'part', contextId: 'pit', event: 'dig', resumed: true },
+        ...{ runId: 'part', contextId: 'pit', principalId, event: 'dig', resumed: true },
         parent: { ...begunBy, scope: expect.objectContaining({ runId: 'top', contextId }) },
       },
       own: {
-        ...{ runId: 'own', contextId: 'yard', event: 'build', resumed: true },
+        ...{ runId: 'own', contextId: 'yard', principalId, event: 'build', resumed: true },
         detachedFrom: { ...begunBy, contextId },
       },
     };

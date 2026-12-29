@@ -1880,6 +1880,7 @@ export type NetworkRunStart = {
     runId: string;
     contextId: string;
     event: string;
+    principalId?: string;
     resumed?: true;
     parent?: {
         runId: string;

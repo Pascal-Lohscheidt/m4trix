@@ -17,6 +17,11 @@ export type M4trixTracerOptions = {
   projectId?: string;
   /** Record published events on the network run. Defaults to `true`. */
   captureEvents?: boolean;
+  /**
+   * Record whose run it is: the `id` of its principal becomes the `userId` of the trace, by which
+   * `listTraces` can filter. An OpenTelemetry collector gets it as `user.id`. Defaults to `false`.
+   */
+  captureUser?: boolean;
   /** Record-time labels applied to each network run's root trace. */
   labels?: TraceLabels | Record<string, LabelValue | null | undefined>;
 };
@@ -75,9 +80,9 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
   };
 
   return {
-    onRunStart: async ({ runId, contextId, event, parent, detachedFrom, resumed }) => {
+    onRunStart: async ({ runId, contextId, principalId, event, parent, detachedFrom, resumed }) => {
       if (parent) {
-        // Session, project and labels are the trace's, which its first run has set.
+        // Session, user, project and labels are the trace's, which its first run has set.
         const parentRunId = placeOf(parent);
         const metadata = { contextId };
         tracer.startRun({ runId, type: 'chain', name: event, parentRunId, metadata, resumed });
@@ -88,6 +93,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
         type: 'chain',
         name: options.name ?? 'agent-network',
         sessionId: contextId,
+        ...(options.captureUser && principalId !== undefined ? { userId: principalId } : {}),
         resumed,
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.labels ? { labels: options.labels } : {}),

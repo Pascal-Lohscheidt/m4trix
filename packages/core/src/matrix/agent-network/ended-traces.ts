@@ -75,13 +75,14 @@ export async function traceEnded(
 /** What a tracer is told when the run goes on, which this one does only to end. */
 function startOf(
   meta: RunMeta,
-  { start, begunBy, origin }: RunData,
+  { start, principalId, begunBy, origin }: RunData,
   parent: RunMeta | undefined,
 ): NetworkRunStart {
   const { agentId = '', tool } = begunBy ?? {};
   return {
     ...meta,
     event: start.name,
+    ...(principalId !== undefined && { principalId }),
     resumed: true,
     ...(parent && {
       parent: {
