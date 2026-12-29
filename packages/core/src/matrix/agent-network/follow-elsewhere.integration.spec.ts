@@ -91,6 +91,8 @@ const steering = registerSSEStream({
   ...{ triggerEvents: [Say], reconnectWindow: '1 hour', whenBusy: 'steer' },
 });
 
+const queueing = registerSSEStream({ triggerEvents: [Say], reconnectWindow: '1 hour' });
+
 type Talk = Awaited<ReturnType<typeof startTalk>>;
 
 /** Goes on in `at` with the run that is at `lastEventId`, like a client that lost its line. */
@@ -116,7 +118,7 @@ const begin = async (
 ): Promise<AcceptedRun> => {
   const request = new Request('http://test/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': text },
     body: JSON.stringify({ text }),
   });
   const accepted = await soon(
@@ -211,6 +213,27 @@ describe('a page that waited for its turn, and comes back to another process', (
     await pass(SECOND);
     expect(following.texts()).toEqual(['say:second', 'said:second', completed]);
     await soon(following.stop());
+  });
+
+  it('has a place in the run as soon as the other process has begun that', async () => {
+    const shared = shareStore();
+    const one = await startTalk(shared);
+    const other = await startTalk(shared);
+    await begin(one, 'first');
+    const ask = { sse: queueing, runId: 'mine' };
+    const waiting = await begin(one, 'second', ask);
+    expect((await begin(other, 'second', ask)).lastEventId).toContain('/mine/~');
+    one.release('first');
+    await soon(vi.waitFor(() => expect(one.heard).toEqual(['first', 'second'])));
+    await pass(5 * SECOND);
+    // The client asks again, as it has not heard the answer to its request.
+    const { lastEventId } = await begin(other, 'second', ask);
+    expect(lastEventId).toBe(waiting.lastEventId.replace('~', ''));
+    one.release('second');
+    const page = resume(other, lastEventId);
+    await soon(page.done);
+    expect(page.texts()).toEqual(['said:second', completed]);
+    expect(other.heard).toEqual([]);
   });
 
   it('is refused while that waits, as only its own process knows of it', async () => {
