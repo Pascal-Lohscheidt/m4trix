@@ -45,5 +45,6 @@ The release after 0.18 is a large one. This page names what you can do now, and 
 - **[Stop a run](../api-reference/running-network.md#cancel)** with `cancel`. Its agents have time for [last words](../guides/error-handling-observability.md#finish-after-a-stop).
 - **Every run ends.** It is complete when nothing is left to do, and it has [timeouts](../guides/error-handling-observability.md#timeouts), also without a request.
 - **[Failures that nobody asks about](../guides/observability.md#failures-that-are-logged) are logged,** and [traces](../guides/observability.md#traces) show runs in runs. A trace is kept when its server dies.
-- **[Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin)** cannot start or stop runs for your users.
+- **[Pages on another origin](../api-reference/io-adapters.md#pages-on-another-origin)** cannot start or stop runs for your users, and neither can a link.
+- **[Security](security.md):** what your agents and tools throw stays on the server, and a request may have 10 MB. The page also says what is left to your app, such as a limit for each user.
 - **More hosts:** core uses only web APIs. It is tried with [Next.js](../guides/nextjs.md), [Express](../guides/express.md), Hono, Bun, Deno and [Cloudflare Workers](../guides/deployment.md#edge--serverless).

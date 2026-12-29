@@ -427,3 +427,5 @@ Not needed for the move, but good to know: a [chat with tools](../guides/loop-ag
 ## Other packages
 
 `@m4trix/evals` and `@m4trix/tracing` have version numbers and changelogs of their own: see [Changelog](/project/changelog).
+
+**The trace viewer** only answers requests for `localhost`, `127.0.0.1`, `[::1]` and its own `host`, so that no web page can read your traces. If you start it with `host: '0.0.0.0'` and open it under another name, add that name: `startTraceViewerServer({ …, host: '0.0.0.0', allowedHostnames: ['devbox.local'] })`. See [CLI and Viewer](../tracing/cli-and-viewer.md).

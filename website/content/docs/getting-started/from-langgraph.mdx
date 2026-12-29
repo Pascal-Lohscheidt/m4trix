@@ -95,7 +95,7 @@ If you use `createAgent` of LangChain, you need neither events nor agents of you
 
 - **Nobody waits for a step.** LangGraph runs nodes in steps: the next step begins when all nodes of this one are done. Here an agent begins as soon as its event is there, whatever the others do. To wait for several, [ask them all](../examples/common-recipes.md#ask-several-agents-at-once).
 - **Nothing runs again after an approval.** After an `interrupt`, the node starts again from its first line, so what comes before it runs twice. Here the run ends with the question, and the decision begins a new one.
-- **After a crash, a run goes on by itself.** In LangGraph you call `graph.invoke(null, config)` to go on from the last checkpoint. Here [another server](../guides/crash-recovery.md) notices that one is gone, and takes over its runs.
+- **After a crash, a run goes on by itself.** In LangGraph you call `graph.invoke(null, config)` to go on from the last checkpoint. Here [another server](../guides/crash-recovery.md) notices that one is gone, and takes over its runs. When you [deploy](../guides/deployment.md#deploy-without-losing-a-turn), it does so at once.
 - **A conversation has [one run at a time](../concepts/networks.md#one-run-at-a-time).** A second message waits, or stops the first, as you like. In LangGraph, two calls of `invoke` at once on one thread go on side by side, and one of them can lose what the other has written.
 - **The way to the browser is part of the library:** [routes](../guides/streaming.md) that stream, a stop button, a page that comes back after a lost connection, one stream for all open tabs.
 
