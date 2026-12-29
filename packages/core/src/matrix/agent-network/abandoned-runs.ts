@@ -124,12 +124,13 @@ export type AbandonedRuns = {
   ) => Promise<void>;
   /**
    * The same for those that were to be cancelled, and no others. Resolves with the others, and with
-   * what was sent to all of them.
+   * what was sent to all of them. Without `sent` it asks for that.
    */
   readonly endCancelled: (
     records: readonly RunRecord[],
     ownership: Ownership,
     foundBy: FoundBy | undefined,
+    sent?: readonly RunMessage[],
   ) => Promise<{ readonly open: readonly RunRecord[]; readonly sent: readonly RunMessage[] }>;
   /** From now on such runs are carried on. What it returns takes that back. */
   readonly carryOnWith: (takeOver: TakeOver) => () => void;
@@ -266,8 +267,13 @@ export function createAbandonedRuns(options: {
       why,
     );
 
-  const endCancelled: AbandonedRuns['endCancelled'] = async (records, ownership, foundBy) => {
-    const sent = await ownership.sentTo(records);
+  const endCancelled: AbandonedRuns['endCancelled'] = async (
+    records,
+    ownership,
+    foundBy,
+    known,
+  ) => {
+    const sent = known ?? (await ownership.sentTo(records));
     const cancels = cancelsOf(records, sent);
     const isCancelled = ({ runId }: RunRecord): boolean => cancels.has(runId);
     await endThose(records.filter(isCancelled), async () => cancels, ownership, foundBy);

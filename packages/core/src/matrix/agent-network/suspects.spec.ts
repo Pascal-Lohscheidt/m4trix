@@ -6,13 +6,17 @@ const EVERY = 2_000;
 const treeOf = (name: string) => [{ runId: name }] as unknown as Tree;
 const nameOf = (tree: Tree): string => (tree[0] as { runId: string }).runId;
 
-/** Those in `stuck` are at work, and come no further. */
+/** Those in `stuck` are at work, and come no further. Those in `gone` are not to begin any more. */
 const setUp = () => {
-  const stuck = new Set<string>();
+  const [stuck, gone] = [new Set<string>(), new Set<string>()];
   const [begun, lasted] = [[] as string[], [] as string[]];
   const isStuck = vi.fn(async (tree: Tree) => stuck.has(nameOf(tree)));
+  const findUnwanted = vi.fn(
+    async (trees: readonly Tree[]) => new Set(trees.filter((tree) => gone.has(nameOf(tree)))),
+  );
   const suspects = createSuspects({
     isStuck,
+    findUnwanted,
     onLasted: async (tree) => void lasted.push(nameOf(tree)),
     everyMs: EVERY,
   });
@@ -21,7 +25,7 @@ const setUp = () => {
       begun.push(name);
       return begin();
     });
-  return { suspects, stuck, begun, lasted, isStuck, add };
+  return { suspects, stuck, gone, begun, lasted, isStuck, findUnwanted, add };
 };
 
 beforeEach(() => {
@@ -44,6 +48,7 @@ describe('suspects', () => {
     void add('b');
     await vi.advanceTimersByTimeAsync(ALONE_MS);
     expect(begun).toEqual(['a']);
+    suspects.stop();
   });
 
   it('begin one after the other: when the one before got further, or was at work for a minute', async () => {
@@ -124,5 +129,62 @@ describe('suspects', () => {
     stuck.delete('a');
     await vi.advanceTimersByTimeAsync(ALONE_MS);
     expect(begun).toEqual(['a']);
+  });
+
+  it('leave the line when they are not wanted any more', async () => {
+    const { suspects, stuck, gone, begun, findUnwanted, add } = setUp();
+    suspects.mayBegin(true);
+    stuck.add('a');
+    await add('a');
+    const [second, third] = [add('b'), add('c')];
+    await vi.advanceTimersByTimeAsync(2 * EVERY);
+    // One question about all of them.
+    expect(findUnwanted.mock.calls.map(([trees]) => trees.map(nameOf))).toEqual([
+      ['b', 'c'],
+      ['b', 'c'],
+    ]);
+    gone.add('b');
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(await second).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(ALONE_MS);
+    expect(await third).toBe('c');
+    expect(begun).toEqual(['a', 'c']);
+    // Nobody waits any more.
+    findUnwanted.mockClear();
+    await vi.advanceTimersByTimeAsync(ALONE_MS);
+    expect(findUnwanted).not.toHaveBeenCalled();
+  });
+
+  it('leave it also while there is something else to begin', async () => {
+    const { suspects, gone, begun, add } = setUp();
+    gone.add('a');
+    const first = add('a');
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(await first).toBeUndefined();
+    suspects.mayBegin(true);
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(begun).toEqual([]);
+  });
+
+  it('do not begin while somebody finds out whether they are wanted', async () => {
+    const { suspects, begun, findUnwanted, add } = setUp();
+    let answer = (_: ReadonlySet<Tree>): void => {};
+    findUnwanted.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve as typeof answer;
+        }),
+    );
+    const [first, second] = [add('a'), add('b')];
+    await vi.advanceTimersByTimeAsync(EVERY);
+    suspects.mayBegin(true);
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(begun).toEqual([]);
+    const [[trees] = [[]]] = findUnwanted.mock.calls;
+    answer(new Set(trees.slice(0, 1)));
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(await first).toBeUndefined();
+    expect(await second).toBe('b');
+    expect(begun).toEqual(['b']);
   });
 });

@@ -685,6 +685,7 @@ export function createRecovery(own: {
       const { id, value } = lastedNote(first as RunRecord);
       await ledger.note(first as RunRecord, id, value).catch(() => {});
     },
+    findUnwanted: (trees) => findUnwanted(trees).catch(() => new Set<Tree>()),
     everyMs: beatOf(network.getLeaseMillis()),
   });
   /** By the first run of a tree: what the store had of it when it was begun here (see `Progress`). */
@@ -701,6 +702,38 @@ export function createRecovery(own: {
   /** By the first run of a tree: what is left of it without those that somebody has cancelled. */
   const left = new WeakMap<RunRecord, Tree>();
   const leftOf = (tree: Tree): Tree => left.get(tree[0] as RunRecord) ?? tree;
+
+  /**
+   * Those of `trees`, which wait for their turn, that are over, or somebody else's. It ends what was
+   * cancelled meanwhile. A deleted conversation says nothing, so it asks what is left: once for all.
+   */
+  const findUnwanted = async (trees: readonly Tree[]): Promise<ReadonlySet<Tree>> => {
+    const [sent, owned] = await Promise.all([
+      ownership.sentTo(trees.flatMap(leftOf)),
+      ledger.owned(ownership.owner()),
+    ]);
+    const nameOf = ({ key, runId, epoch }: RunRecord): string =>
+      JSON.stringify([key.namespace, runId, epoch]);
+    const isMine = new Set(owned.map(nameOf));
+    const unwanted = new Set<Tree>();
+    await Promise.all(
+      trees.map(async (tree) => {
+        const first = tree[0] as RunRecord;
+        if (!isMine.has(nameOf(first))) {
+          for (const record of leftOf(tree)) ownership.forget(record);
+          // Those that were begun in it may be in other conversations, and are to end as well.
+          lookForMore();
+          unwanted.add(tree);
+          return;
+        }
+        const of = [ownership, internals.foundBy] as const;
+        const { open } = await abandoned.endCancelled(leftOf(tree), ...of, sent);
+        left.set(first, open);
+        if (open.length === 0) unwanted.add(tree);
+      }),
+    );
+    return unwanted;
+  };
 
   /**
    * Has a tree go on, or ends it. One that may be what other processes have crashed of waits for its
