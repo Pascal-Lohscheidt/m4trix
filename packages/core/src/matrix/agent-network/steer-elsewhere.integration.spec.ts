@@ -486,6 +486,39 @@ describe('a message that steers elsewhere, when one of the processes is gone', (
     ]);
   });
 
+  it('goes on where it waits as well when the process that has begun its run is gone', async () => {
+    let isSlow = false;
+    const shared = shareStore((store) =>
+      connectionTo(store, async (name, goOn) => {
+        if (isSlow && name === 'runs.open') await new Promise((go) => setTimeout(go, 5 * SECOND));
+        return goOn();
+      }),
+    );
+    const line = breakableConnection(shared.inner);
+    const one = await startTalk(shared);
+    const other = await startTalk(line);
+    const run = await one.app.start(say('1'), { contextId });
+    const next = one.app.start(say('3'), { contextId });
+    await until(() => expect(waitingIn(one)).toEqual(['3']));
+    other.app.start(say('2'), steer()).catch(() => {});
+    await until(() => expect(waitingIn(one)).toEqual(['3', '2']));
+    isSlow = true;
+    await soon(run.cancel());
+    await until(() => expect(other.heard).toEqual(['2']));
+    line.cut();
+    isSlow = false;
+    // The first one in line there only waits for the run that it was to begin itself.
+    await soon(vi.waitFor(() => expect(one.heard).toEqual(['1', '2']), { timeout: 2 * MINUTE }));
+    one.releaseAll();
+    await soon((await soon(next)).outcome());
+    await expectNothingLeft(one);
+    expect(await logOf(shared)).toEqual([
+      ...['0 say 1', '0 run.cancelled'],
+      ...['1 say 2', '1 run.recovered', '1 said 2', '1 run.completed'],
+      ...['2 say 3', '2 said 3', '2 run.completed'],
+    ]);
+  });
+
   it('begins one run when the process of the message comes back too late', async () => {
     const { shared, one, other, run, line } = await twoProcesses();
     const steering = other.app.start(say('2'), steer());

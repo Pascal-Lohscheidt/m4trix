@@ -376,6 +376,8 @@ type Entry = {
   interruptedBy: Interruption | undefined;
   /** The run of another process that has its event. */
   foundIn: string | undefined;
+  /** What the ledger has of a run with its event or its id. */
+  begun: RunRecord | undefined;
   /** Has it look again whether it is its turn. */
   wake: () => void;
 };
@@ -530,6 +532,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       isAsking: false,
       interruptedBy: undefined,
       foundIn: undefined,
+      begun: undefined,
       wake: () => {},
     };
     entries.set(place, entry);
@@ -608,6 +611,20 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       entry.wake();
     });
     return line.watch.begin();
+  };
+
+  /**
+   * The run in the way may be the one that somebody behind the first in line was to begin: another
+   * process had that, too. It does not ask by itself, and as long as it is here, nobody here can go
+   * on with that run.
+   */
+  const findBegun = (line: Line | undefined, inTheWay: RunRecord): void => {
+    const entry = line?.entries.find(
+      ({ place }) => isOfItsEvent(place, inTheWay) || place.request.meta.runId === inTheWay.runId,
+    );
+    if (!entry) return;
+    entry.begun = inTheWay;
+    entry.wake();
   };
 
   /** Sends those that steer to the run in the way, if that is in another process, in their order. */
@@ -806,6 +823,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         entry.wake = resolve;
       });
       if (isOver()) return false;
+      if (entry.begun && !steerer?.isMoving()) throw refusalOf(place, entry.begun);
       if (entry.foundIn !== undefined && !steerer?.isMoving()) {
         place.decide();
         const { runId, contextId } = request.meta;
@@ -842,6 +860,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         if (isOver()) return false;
         inTheWay = run.runId;
         left = 0;
+        if ('open' in run) findBegun(lineWith(entry), run);
       }
       if (entry.since === undefined && !leader) assertMayWait(entry, inTheWay);
       if (!isWatched) {

@@ -244,4 +244,33 @@ describe('a message for a conversation whose run is carried on in a third proces
       ...['say:next', 'said:next', completed],
     ]);
   });
+
+  it('is that run when it was sent to both, and waits where that is carried on', async () => {
+    const shared = shareStore();
+    const its = breakableConnection(shared.store);
+    const first = await startTalk(its);
+    const second = await startTalk(shared);
+    const options = { contextId, runId: 'again', idempotencyKey: 'again' };
+    await first.app.start(say('hi'), { contextId });
+    first.app.start(say('again'), options).catch(() => {});
+    const next = second.app.start(say('next'), { contextId });
+    const again = second.app.start(say('again'), options);
+    await pass(SECOND);
+    first.release('hi');
+    await soon(vi.waitFor(() => expect(first.heard).toEqual(['hi', 'again'])));
+    its.cut();
+    // What is first in line there waits for that run, and can only see that it is in the way.
+    const isAtWork = () => expect(second.heard).toEqual(['again']);
+    await soon(vi.waitFor(isAtWork, { timeout: 2 * MINUTE }));
+    second.releaseAll();
+    const handle = await soon(again);
+    expect(handle).toMatchObject({ runId: 'again', duplicate: true });
+    expect(await soon(handle.outcome())).toMatchObject({ status: 'completed' });
+    expect(await soon((await soon(next)).outcome())).toMatchObject({ status: 'completed' });
+    expect((await shared.inner.readContext(key)).events.map(textOf)).toEqual([
+      ...['say:hi', 'said:hi', completed],
+      ...['say:again', recovered, 'said:again', completed],
+      ...['say:next', 'said:next', completed],
+    ]);
+  });
 });
