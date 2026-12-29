@@ -90,8 +90,11 @@ export type FollowedLog = {
   readonly isBehind: () => boolean;
   /** Whatever `fromNow` said: what the store has when the log is first read is given, too. */
   readonly fromBeginning: () => void;
-  /** The store may have more than was told: it is read again before anything else is given. */
-  readonly reread: () => void;
+  /**
+   * The store may have more than was told: it is read again before anything else is given, unless it
+   * was read since `asOf` (see `tick`), which is now by default.
+   */
+  readonly reread: (asOf?: number) => void;
   /** It holds nothing that only it has. */
   readonly holdsNothing: () => boolean;
   readonly close: () => void;
@@ -327,8 +330,8 @@ export function followLog(input: {
     fromBeginning: () => {
       isNew = false;
     },
-    reread: () => {
-      missingUntil = tick();
+    reread: (asOf = tick()) => {
+      missingUntil = Math.max(missingUntil, asOf);
     },
     holdsNothing: () => ready === undefined && waiting.length === 0,
     close: () => {

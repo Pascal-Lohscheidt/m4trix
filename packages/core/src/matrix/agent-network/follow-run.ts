@@ -102,8 +102,8 @@ export function followRun(options: FollowRunOptions, follower: RunFollower): Fol
       { contextId, principalId },
       {
         place: () => log.place,
-        onLook: (isNew) => {
-          if (isNew) log.isBehind = true;
+        onLook: (asOf) => {
+          if (asOf !== undefined) log.isBehind = true;
           work();
         },
         isStopped,

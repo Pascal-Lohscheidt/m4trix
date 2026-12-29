@@ -439,6 +439,25 @@ describe('what following a run of another process costs', () => {
     await soon(Promise.all(pages.map((page) => page.stop())));
   });
 
+  it('is one read for each piece of news', async () => {
+    const shared = shareStore();
+    const one = await startTalk(shared);
+    one.releaseAll();
+    const { store, calls } = count(shared.store);
+    const other = await startTalk({ store }, { start: alone });
+    const following = read(other.app.events({ contextId }));
+    await pass(2 * SECOND);
+    calls();
+    for (let i = 0; i < 10; i++) {
+      await one.app.start(say(`${i}`), { contextId });
+      await pass(2 * SECOND);
+    }
+    expect(following.texts()).toHaveLength(30);
+    // A run may be heard of in two pieces.
+    expect(calls().readContext).toBeLessThanOrEqual(12);
+    await soon(following.stop());
+  });
+
   it('is nothing for a run of its own', async () => {
     const shared = shareStore();
     const { store, calls } = count(shared.store);

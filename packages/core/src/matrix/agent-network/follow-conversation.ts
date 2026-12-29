@@ -139,9 +139,9 @@ export function followConversation<T>(input: FollowInput<T>): AsyncIterator<T, u
     const isHere = (): boolean => registry.find(runId as string, principalId) !== undefined;
     const tail: ConversationTail | undefined = tails?.open(where, {
       place: () => reader.place(),
-      onLook: (isNew) => {
-        if (!isNew) return;
-        log.reread();
+      onLook: (asOf) => {
+        if (asOf === undefined) return;
+        log.reread(asOf);
         answer();
       },
       isStopped: () => isLast,

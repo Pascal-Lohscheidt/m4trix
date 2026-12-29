@@ -43,9 +43,9 @@ function setUp() {
     const looks: boolean[] = [];
     const tail = tails.open(conversation, {
       place: () => place,
-      onLook: async (isNew) => {
-        looks.push(isNew);
-        if (!isNew || !place) return;
+      onLook: async (asOf) => {
+        looks.push(asOf !== undefined);
+        if (asOf === undefined || !place) return;
         const page = await tail.read(place.at).catch(() => undefined);
         place = page && { at: page.to };
         read.push(...(page?.events ?? []).map(({ meta }) => meta.eventId as string));
@@ -298,9 +298,9 @@ describe('the tails of many conversations', () => {
       const looks: boolean[] = [];
       const tail = tails.open(where, {
         place: () => ({ at }),
-        onLook: async (isNew) => {
-          looks.push(isNew);
-          if (!isNew) return;
+        onLook: async (asOf) => {
+          looks.push(asOf !== undefined);
+          if (asOf === undefined) return;
           const page = await tail.read(at).catch(() => undefined);
           at = page?.to;
           read.push(...(page?.events ?? []).map(({ meta }) => meta.eventId as string));
@@ -434,6 +434,33 @@ describe('the tails of many conversations', () => {
     await pass(60 * EVERY);
   });
 
+  it('asks no more of a store that is silent when all have left, so the process can exit', async () => {
+    const { readEnds, readContext, follow, add } = setUpMany();
+    const answerNever = async (): Promise<never> => {
+      await new Promise((resolve) => setTimeout(resolve, 10 * EVERY));
+      throw new Error('no answer within 10 seconds');
+    };
+    readEnds.mockImplementation(answerNever);
+    const one = await follow(chat(1));
+    await pass(2 * EVERY);
+    one.tail.stop();
+    await pass(60 * EVERY);
+    expect(readEnds).toHaveBeenCalledTimes(1);
+
+    // The same while it reads what is new.
+    readEnds.mockReset();
+    const strange = { contextId: 'chat', principalId: 'user\0' };
+    const other = await follow(strange);
+    readContext.mockReset();
+    readContext.mockImplementation(answerNever);
+    await add(strange, 'first');
+    await pass(2 * EVERY);
+    other.tail.stop();
+    await pass(60 * EVERY);
+    expect(readContext).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('leaves out one whose id is no text, which a database refuses with all the others', async () => {
     const { readEnds, readContext, follow, add } = setUpMany();
     const strange = { contextId: 'chat', principalId: 'user\0' };
@@ -467,7 +494,7 @@ describe('the tails of many conversations', () => {
     const tail = tails.open(chat(0), nowhere);
     tail.resume();
     await pass(2 * EVERY);
-    expect(onLook.mock.calls).toEqual([[false], [false]]);
+    expect(onLook.mock.calls).toEqual([[undefined], [undefined]]);
     expect(readEnds).not.toHaveBeenCalled();
     tail.stop();
   });

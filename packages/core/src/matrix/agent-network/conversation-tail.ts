@@ -7,6 +7,7 @@ import {
   persistently,
   readAfter,
   readEnd,
+  tick,
 } from './conversation-reads.js';
 import { isText } from './given-ids.js';
 import { storeKeyOf } from './history.js';
@@ -43,10 +44,10 @@ export type TailFollower = {
   /** Where it has read to; `undefined`: it does not know yet, or does not need to be told of more. */
   readonly place: () => { readonly at: LogPlace } | undefined;
   /**
-   * Called each time after somebody has looked, while it waits. `isNew`: there is something to read at
-   * its place, or that is gone.
+   * Called each time after somebody has looked, while it waits. `asOf` is when that was (see `tick`)
+   * if there is something to read at its place, or that is gone; `undefined` if nothing is new.
    */
-  readonly onLook: (isNew: boolean) => void;
+  readonly onLook: (asOf: number | undefined) => void;
   /** Its app is stopped: then it holds up no process that wants to exit. */
   readonly isStopped: () => boolean;
 };
@@ -67,6 +68,9 @@ type TailsOptions = {
 
 /** How many conversations the store is asked about in one question. */
 const ENDS_AT_ONCE = 1_000;
+
+/** Of how many questions about a conversation the last answer is kept, such as how its runs ended. */
+const ANSWERS_KEPT = 100;
 
 /** Whether a conversation has something new for who is at a place in it. */
 type IsNewSince = (place: LogPlace) => boolean;
@@ -94,13 +98,14 @@ function createEnds({
   let hasFailed = false;
 
   const ask = async ({ keys, wanted }: Pick<Question, 'keys' | 'wanted'>) => {
+    const isWantedByAny = (): boolean => wanted.some((isWanted) => isWanted());
     try {
-      const ends = await persistently(() => readEnds(keys));
+      // Nobody asks again for those who have left: the process may be about to exit.
+      const ends = await persistently(async () => (isWantedByAny() ? readEnds(keys) : undefined));
       hasFailed = false;
       return ends;
     } catch (error) {
-      // Nobody has to know of a question that was on its way when all had left.
-      if (!wanted.some((isWanted) => isWanted())) return undefined;
+      if (!isWantedByAny()) return undefined;
       if (!hasFailed) {
         logger.error(
           '[m4trix] could not ask the store what is new in the conversations that are followed, ' +
@@ -167,7 +172,8 @@ function createSharedTail(
   },
   conversation: Conversation,
 ) {
-  const log: ConversationLog = { store, conversation };
+  const hasEmptied = new AbortController();
+  const log: ConversationLog = { store, conversation, signal: hasEmptied.signal };
   type Following = TailFollower & { isWaiting: boolean };
   const followers = new Set<Following>();
   /** The last read that found something, and when it did. */
@@ -192,11 +198,11 @@ function createSharedTail(
     if (page.events.length > 0) news = { from, page, foundAt: Date.now() };
     return page;
   };
+  /** Not for long: a conversation that was deleted may begin again. */
+  const lastNews = () => (news && Date.now() - news.foundAt < everyMs ? news : undefined);
   const read: ConversationTail['read'] = (from) => {
-    // Not for long: a conversation that was deleted may begin again.
-    if (news && news.from === from && Date.now() - news.foundAt < everyMs) {
-      return Promise.resolve(news.page);
-    }
+    const last = lastNews();
+    if (last && last.from === from) return Promise.resolve(last.page);
     const known = reads.get(from);
     if (known) return known;
     const page = readOn(from).finally(() => reads.delete(from));
@@ -213,19 +219,29 @@ function createSharedTail(
     if (last && last.at >= since) return last.answer as Promise<A>;
     const answer = question();
     const entry = { at: Date.now(), answer };
+    asked.delete(what);
     asked.set(what, entry);
+    const [oldest] = asked.keys();
+    if (asked.size > ANSWERS_KEPT) asked.delete(oldest as string);
     answer.catch(() => {
       if (asked.get(what) === entry) asked.delete(what);
     });
     return answer;
   };
 
-  /** Reads on at `place`. `true`: there is something new, or it is gone. */
-  const isNewAt = async (place: LogPlace): Promise<boolean> => {
+  const end: ConversationTail['end'] = () => {
+    const page = lastNews()?.page;
+    if (page?.isAll) return Promise.resolve(page.to);
+    return ask('end', Date.now() - everyMs, () => readEnd(log));
+  };
+
+  /** Reads on at `place`. When that was, if there is something new, or it is gone. */
+  const readNews = async (place: LogPlace): Promise<number | undefined> => {
     try {
-      return (await read(place)).events.length > 0;
+      const { events, asOf } = await read(place);
+      return events.length > 0 ? asOf : undefined;
     } catch (error) {
-      if (error instanceof PositionNotFoundError) return true;
+      if (error instanceof PositionNotFoundError) return tick();
       throw error;
     }
   };
@@ -235,7 +251,7 @@ function createSharedTail(
     isLooking = true;
     const waiting = [...followers].flatMap(({ isWaiting, place }) => (isWaiting && place()) || []);
     let places = [...new Set(waiting.map(({ at }) => at))];
-    const found = new Map<LogPlace, boolean>();
+    const found = new Map<LogPlace, number | undefined>();
     // Without an answer nobody is told of anything: it is asked again with the next look.
     if (askEnd && places.length > 0) {
       const isNewSince = await askEnd(() => followers.size > 0);
@@ -244,7 +260,7 @@ function createSharedTail(
     try {
       await Promise.all(
         places.map(async (at) => {
-          found.set(at, await isNewAt(at));
+          found.set(at, await readNews(at));
         }),
       );
       hasFailed = false;
@@ -263,7 +279,7 @@ function createSharedTail(
     nextAt = nextLook();
     for (const { isWaiting, place, onLook } of [...followers]) {
       const at = place();
-      if (isWaiting) onLook(at !== undefined && found.get(at.at) === true);
+      if (isWaiting) onLook(at && found.get(at.at));
     }
     lookLater();
   };
@@ -301,13 +317,15 @@ function createSharedTail(
       return {
         read,
         ask,
-        end: () => ask('end', Date.now() - everyMs, () => readEnd(log)),
+        end,
         resume,
         pause,
         stop: () => {
           pause();
           followers.delete(following);
-          if (followers.size === 0) onNobody();
+          if (followers.size > 0) return;
+          hasEmptied.abort();
+          onNobody();
         },
       };
     },

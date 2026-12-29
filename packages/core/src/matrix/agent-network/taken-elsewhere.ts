@@ -41,8 +41,8 @@ export function watchConversation(
   };
   const tail: ConversationTail = tails.open(conversation, {
     place: () => place,
-    onLook: (isNew) => {
-      if (isNew) void readOn();
+    onLook: (asOf) => {
+      if (asOf !== undefined) void readOn();
     },
     // Whoever is in line for a stopped app leaves that.
     isStopped: () => false,
