@@ -15,6 +15,7 @@ import { type RunData, reportIn, startIdOf, takerIdOf, withdrawnIn } from './run
 import { ConversationBusyError } from './run-errors.js';
 import { isRunEndEnvelope, type RunOutcome } from './run-lifecycle.js';
 import type { RunningNetwork } from './running-network.js';
+import { ledgerKeyOf } from './start-once.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import type { OpenRun, RunLedger } from './stores/run-ledger.js';
@@ -33,7 +34,7 @@ import type { BusyPolicy } from './when-busy.js';
  * - no event is there twice, and what the agents of a run said is there in order, without a gap, up
  *   to where the run ended for the store;
  * - every run that began has exactly one end, and nothing of it comes after that, whoever ended it;
- * - all starts with one key get one run;
+ * - all starts with one key get one run, and a key of a client is never one of the app;
  * - what steers is in one run, or begins one, and no agent gets it twice; what was taken back while
  *   it waited is in none;
  * - the end of a detached run is told once where that was begun, whichever process ended it;
@@ -296,6 +297,8 @@ type Start = {
   readonly plan: Plan;
   readonly contextId: string;
   readonly idempotencyKey?: string;
+  /** Whether a client sends the key, or the app has made it. Without a key it is all the same. */
+  readonly isKeySent?: boolean;
   readonly runId?: string;
 };
 
@@ -327,8 +330,10 @@ async function begin(
   onMove: () => void,
 ): Promise<Told> {
   const { app, api } = process;
-  const { plan, contextId, idempotencyKey, runId } = start;
-  const how = random.oneOf(['start', 'start', 'run', 'request', 'request']);
+  const { plan, contextId, idempotencyKey, isKeySent, runId } = start;
+  const ofApp = ['start', 'start', 'run'] as const;
+  const anyhow = [...ofApp, 'request', 'request'] as const;
+  const how = isKeySent ? 'request' : random.oneOf(isKeySent === false ? ofApp : anyhow);
   const event = Work.make({ plan });
   const events: Envelope[] = [];
   const ids = { contextId, ...(runId && { runId }), ...(idempotencyKey && { idempotencyKey }) };
@@ -592,11 +597,12 @@ describe('random runs of two processes with one store', () => {
       const drawStart = (own: Random, i: number): Start => {
         const start = { plan: drawPlan(own), contextId: own.oneOf(CONVERSATIONS) };
         if (own.chance(0.5)) return { ...start, ...(own.chance(0.5) && { runId: `run-${i}` }) };
-        const idempotencyKey = `key-${own.upTo(5)}`;
-        const known = byKey.get(idempotencyKey);
+        // The same words are another key when a client sends them.
+        const key = { idempotencyKey: `key-${own.upTo(3)}`, isKeySent: own.chance(0.4) };
+        const known = byKey.get(JSON.stringify(key));
         if (known) return known;
-        const first = { ...start, idempotencyKey, ...(own.chance(0.3) && { runId: `run-${i}` }) };
-        byKey.set(idempotencyKey, first);
+        const first = { ...start, ...key, ...(own.chance(0.3) && { runId: `run-${i}` }) };
+        byKey.set(JSON.stringify(key), first);
         return first;
       };
       const starts = Array.from({ length: STARTS }, async (_, i) => {
@@ -731,9 +737,11 @@ describe('random runs of two processes with one store', () => {
       for (const it of told) {
         const own = byRun.get(it.runId ?? '') ?? [];
         if (!it.error) expectTold(it, own, { known, isPatient, isAwake: it.process !== sleeper });
-        const { idempotencyKey, contextId } = it.start;
+        const { idempotencyKey, isKeySent, contextId } = it.start;
         if (idempotencyKey === undefined || it.events.length === 0 || own.length === 0) continue;
-        const first = runOfKey.get(`${contextId.length}:${contextId}${idempotencyKey}`);
+        const first = runOfKey.get(
+          ledgerKeyOf(idempotencyKey, contextId, isKeySent ? 0 : undefined),
+        );
         expect(first).toBe(it.runId);
       }
 

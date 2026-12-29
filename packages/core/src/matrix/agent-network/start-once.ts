@@ -26,15 +26,16 @@ export type FirstRun = Pick<ClaimedRun, 'meta' | 'answer' | 'storedAnswer' | 'ou
 
 /**
  * What the ledger knows of an `idempotencyKey`: a start that names a conversation and one that names
- * none never have the same, nor do those that name others. `nth`: how many runs the request with that
- * key has begun before this one.
+ * none never have the same, nor do those that name others. `nthSent` is there for a key that a client
+ * has sent: how many runs its request has begun before this one. Such a key is never that of a start
+ * whose key the app has made, or a client could take the place of what the app wants to happen once.
  */
 export const ledgerKeyOf = (
   idempotencyKey: string,
   contextId: string | undefined,
-  nth = 0,
+  nthSent?: number,
 ): string => {
-  const place = nth > 0 ? `+${nth}` : '';
+  const place = nthSent === undefined ? '' : `+${nthSent}`;
   return `${contextId?.length ?? ''}${place}:${contextId ?? ''}${idempotencyKey}`;
 };
 

@@ -105,6 +105,25 @@ describe('a request that is sent again to another process', () => {
     expect(there.error).not.toHaveBeenCalled();
   });
 
+  it('has no key in common with a start of the app, on whichever server', async () => {
+    const { here, there, begun, answer } = await two();
+    answer();
+    const start = { contextId, idempotencyKey: again['idempotency-key'] };
+    const started = await here.app.start(Go.make({}), start);
+    await soon(started.outcome());
+    const sent = open(there.app, again);
+    await soon(sent.done);
+    expect(sent.events()[0]?.meta.runId).not.toBe(started.runId);
+    expect(begun).toHaveLength(2);
+
+    const sentAgain = open(here.app, again);
+    await soon(sentAgain.done);
+    expect(sentAgain.events()).toEqual(sent.events());
+    const startedAgain = await soon(there.app.start(Go.make({}), start));
+    expect([startedAgain.duplicate, startedAgain.runId]).toEqual([true, started.runId]);
+    expect(begun).toHaveLength(2);
+  });
+
   it('a position is not one of a run that only asks whether it may have the same id', async () => {
     const { shared, here, begun, answer } = await two();
     const first = open(here.app, again, 'r1');

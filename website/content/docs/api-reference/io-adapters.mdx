@@ -187,7 +187,9 @@ When the event itself says what it is about, take the key from there:
 
 <Snippet file="guides/reference/io.ts" region="once" title="orders.ts" />
 
-It has priority over the header. For `undefined` the header counts. The same for starts in your own code is [`idempotencyKey`](running-network.md#start-once).
+It has priority over the header. For `undefined` the header counts. An [`app.start`](running-network.md#start-once) with the same `idempotencyKey` is the same start.
+
+**A key in the header is never one of yours.** A client that sends `order-7` as its header gets no run of order 7, and is not in the way of one.
 
 ## Pages on another origin
 

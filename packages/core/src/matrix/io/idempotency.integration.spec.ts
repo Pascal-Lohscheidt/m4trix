@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
+import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { WhenBusy } from '../agent-network/when-busy.js';
 import { createTalk, Say, say, type Talk } from '../agent-network/when-busy.spec-helper.js';
 import { ExpressEndpoint, type ExpressRequest } from './adapters/express-endpoint.js';
@@ -33,6 +34,8 @@ type Sent = {
 };
 
 type World = {
+  /** None with `network.expose`. */
+  readonly app: RunningNetwork | undefined;
   readonly api: InteractiveProxyHandle;
   readonly send: (text: string, sent?: Sent) => Page;
   readonly comeBack: (lastEventId: string) => Page;
@@ -72,6 +75,7 @@ const worldsOf = (name: 'app.expose' | 'network.expose') => {
       return page;
     };
     return {
+      app,
       api,
       send: (text, { key, chat = 'c', run, user, accept, body } = {}) =>
         post(
@@ -209,6 +213,36 @@ describe.each([
     const [one, sameAsOne, withoutHeader, ...others] = pages.map(runOf);
     expect([sameAsOne, withoutHeader]).toEqual([one, one]);
     expect(new Set([one, ...others]).size).toBe(4);
+  });
+
+  test('has no key in common with what the server makes of an event', async () => {
+    const talk = createTalk();
+    talk.releaseAll();
+    const { send } = await open(talk, {
+      // As in the guide on approvals: a question is decided once, whatever its page sends.
+      idempotencyKey: ({ payload }) => {
+        const [what, id] = (payload as typeof Say.payload.Type).text.split(' ');
+        return what === 'decide' ? `deploy:${id}` : undefined;
+      },
+    });
+    const before = send('ask decoy', { key: 'deploy:7' });
+    await before.done;
+    const decided = send('decide 7');
+    await decided.done;
+    const again = send('decide 7', { key: 'deploy:7' });
+    await again.done;
+    const after = send('ask another', { key: 'deploy:7' });
+    await after.done;
+    expect(talk.heard).toEqual(['ask decoy', 'decide 7']);
+    expect(decided.events()[0]).toMatchObject({ payload: { text: 'decide 7' } });
+    expect(again.events()).toEqual(decided.events());
+    expect(after.events()).toEqual(before.events());
+
+    const other = send('ask decoy', { key: 'deploy:8', chat: null });
+    await other.done;
+    const inNone = send('decide 8', { chat: null });
+    await inNone.done;
+    expect(runOf(inNone)).not.toBe(runOf(other));
   });
 
   test('is checked like any other, but what the first one sent counts', async () => {
@@ -410,6 +444,34 @@ describe.each([
       expect(pages.map(runOf)).toEqual([runId, runId]);
     });
   });
+});
+
+test.each([
+  'c',
+  null,
+])('a start of the app has no key in common with a request (chat: %s)', async (chat) => {
+  const talk = createTalk();
+  talk.releaseAll();
+  const [, open] = worldsOf('app.expose');
+  const { app, send } = await open(talk);
+  const start = async (text: string) => {
+    const run = await app?.start(say(text), {
+      ...(chat !== null && { contextId: chat }),
+      idempotencyKey: 'k',
+    });
+    await run?.outcome();
+    return run;
+  };
+  const sent = send('1', { key: 'k', chat });
+  await sent.done;
+  const started = await start('2');
+  expect(started?.duplicate).toBe(false);
+  const again = send('3', { key: 'k', chat });
+  await again.done;
+  expect(again.events()).toEqual(sent.events());
+  const startedAgain = await start('4');
+  expect([startedAgain?.duplicate, startedAgain?.runId]).toEqual([true, started?.runId]);
+  expect(talk.heard).toEqual(['1', '2']);
 });
 
 describe('a request for JSON that is sent again with its Idempotency-Key', () => {

@@ -611,7 +611,7 @@ export function createInteractiveStream<
               key,
               isMade ? undefined : meta.contextId,
               // The key that a client sends is that of the request, whose runs come in this order.
-              isKeySent ? starts.filter((other) => other.isKeySent).length : 0,
+              isKeySent ? starts.filter((other) => other.isKeySent).length : undefined,
             );
           const isFirst = starts.length === 0;
           const own: Start['own'] = {};

@@ -159,6 +159,9 @@ export type SseProxyConsumerOptions<
    * `createChat` and `followRun` send by themselves. It has 1 to 255 characters (else a 400), and
    * counts among the requests of one principal in one conversation. Requests that name no
    * conversation share their keys with each other: without `auth`, only use keys that nobody guesses.
+   *
+   * A key of this function is also that of an `app.start` with the same `idempotencyKey`. One of a
+   * header never is: a client cannot take the place of something that your app wants to happen once.
    */
   idempotencyKey?: (event: SentEvent<TEvents>) => string | undefined;
   /**

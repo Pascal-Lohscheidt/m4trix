@@ -122,7 +122,7 @@ A webhook may call you twice, and a job may be tried again. Name what it is abou
 - **How long a key counts:** as long as the store has the conversation of the run. The default store forgets it 30 minutes after its last event, and with a restart. A webhook may come again much later: use a store that lasts, such as [Postgres](../guides/postgres-store.md).
 - **With several servers,** it holds for all of them when they [share a store](#with-several-servers). The handle of a run on another server works like any other. Only its events come up to 2 seconds late, without the transient ones.
 
-For requests there is the header [`Idempotency-Key`](io-adapters.md#send-a-request-again).
+For requests there is the header [`Idempotency-Key`](io-adapters.md#send-a-request-again). The keys that clients send there and the keys of your app are kept apart. For a request that is to be the same as an `app.start`, make the key on the server, with the [`idempotencyKey` of the endpoint](io-adapters.md#registerssestream-options).
 
 ## When the conversation is busy
 
