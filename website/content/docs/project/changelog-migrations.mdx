@@ -310,6 +310,7 @@ const answer = await app.run(Question.make({ text }), { until: Answer, contextId
 - **`publishInbound` takes JSON** as it came over the wire, decodes it, and refuses what does not match, in `name` and `meta` too. What it says about `depth`, `ts`, `eventId` or `parentRunId` is dropped. For values, there is `publish`.
 - **The `plane`** that you handed to your proxy is `ctx.plane` now, when it is exposed with `app.expose`.
 - **`createInteractiveStream()`** returns a handle with `cancel`, `authorize` and `createConversationStream` as well. Mocks of it need them.
+- **`contextId` and `runId` of an `ExposeRequest`** are `undefined` when the request names none. Before, `FetchEndpoint` and `ExpressEndpoint` made them up. If your own `createStream` needs one, make it there.
 
 ### Stores of your own
 
@@ -346,6 +347,8 @@ The compiler does not find these. Go through the list once.
 ### Runs
 
 - **A conversation has one run at a time.** A run that is started while another one goes on in the same conversation (`contextId`, of one principal) waits until that is over. Before, both went on at once. If runs of yours share a `contextId` on purpose, set `whenBusy: 'parallel'` in the options of `AgentNetwork.setup`. `'reject'`, `'interrupt'` and `'steer'` are the other [choices](../api-reference/running-network.md#when-the-conversation-is-busy).
+- **A run that waits says so.** The first event of its stream is `m4trix:run.queued` then. Clients should skip events that they do not know. `isRunLifecycleEnvelope` is true for it, so add a case where your code goes through all of these. When 100 runs wait in a conversation, the next one is refused, a request with a 409.
+- **`plane.publish` with an event that begins a run** resolves when that run has its turn. Before, it resolved as soon as the event was stored. A webhook that waits for it may get a timeout: start the run with `app.start`, which does not wait for the turn.
 - **An agent that calls `app.run` with its own `contextId`** waits for itself now, until `maxDuration`. Use `run`, which every agent [gets](../api-reference/agent.md#run).
 - **A run without an end of its own is complete when nothing is left to do.** Before, it failed 60 seconds later. It ends with `m4trix:run.completed` and the reason `settled`. If your network waits for events from outside without an `ask`, name the last event with `endsOn`, or set an `idleTimeout`: the run then stays open that long.
 - **What an agent does after its logic has returned does not count.** What it emits once the run is complete is dropped, with a warning. `await` it in the logic.
@@ -358,6 +361,7 @@ The compiler does not find these. Go through the list once.
 - **A chain of agents may be 100 long,** not 25, before the run fails. For the old limit, set `maxDepth: 25` in the options of `AgentNetwork.setup`.
 - **`.concurrency(n)` counts over all requests** of the process. Before, each request had `n` of its own, so the same number now allows less. An agent that starts a run of its own network and waits for it should have no limit, or it can wait for itself.
 - **`m4trix:run.cancelled` has four more reasons:** `requested` for a stop button, `shutdown` when the network stops, `interrupted` when another run took its place, and `deleted` when its conversation was deleted.
+- **`m4trix:run.failed` has one more `kind`:** `abandoned`, when the server of a run is gone and no other one goes on with it.
 
 ### Requests and streams
 
