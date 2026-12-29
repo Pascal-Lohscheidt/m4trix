@@ -57,6 +57,7 @@ import {
   outcomeTraceStatus,
   pickRunLimits,
   ReservedEventNameError,
+  RunLifecycleEvent,
   type RunLimitOptions,
   RunLostError,
   type RunOutcome,
@@ -590,6 +591,10 @@ export const createRunStarter = (own: {
     const resume: RunStarter['resume'] = (run) => {
       const { meta, event, principal, begun, replay, record } = run;
       const data = record.data as RunData;
+      const { origin } = begun ?? {};
+      const isTold =
+        origin !== undefined &&
+        internalsOf(plane).isListenedTo(RunLifecycleEvent.childEnded, origin.tasks);
       const checked: CheckedRun = {
         meta,
         event,
@@ -607,9 +612,11 @@ export const createRunStarter = (own: {
         idempotencyKey: record.idempotencyKey,
         stops: [],
         tracer: own.tracer,
-        isUnattended: begun?.parent === undefined,
+        isUnattended: begun?.parent === undefined && !isTold,
       };
-      return claim(checked, begun, run);
+      const claimed = claim(checked, begun, run);
+      if (isTold) claimed.askers.asked();
+      return claimed;
     };
 
     const rejoin: RunStarter['rejoin'] = (earlier, checked) => {

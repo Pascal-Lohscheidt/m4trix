@@ -1,6 +1,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
+import { noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { timeOf, untilAborted, untilRunEnds } from './handover.spec-helper.js';
@@ -107,6 +108,42 @@ describe('a run that an agent waits for', () => {
     expect(old.warn).not.toHaveBeenCalled();
   });
 
+  it('is said to have ended also when all that is left of the outer one is its own end', async () => {
+    const servers = deployment();
+    const hasEnded = createDoor();
+    const goOn = createDoor();
+    // Nothing is said of its end before everybody has that, and this takes a while.
+    const onEventPublish = async ({
+      name,
+      meta,
+    }: {
+      name: string;
+      meta: { contextId?: string };
+    }) => {
+      if (name !== 'm4trix:run.completed' || meta.contextId !== 'yard') return;
+      hasEnded.open();
+      await goOn.opened;
+    };
+    const old = await servers.start(site('old', { how: 'start' }), {
+      networkTracer: { ...noopNetworkTracer, onEventPublish },
+      endsOn: Said,
+    });
+    await order(old);
+    await soon(hasEnded.opened);
+    const stopped = old.app.stop();
+    await wait(100);
+    goOn.open();
+    await soon(stopped);
+    expect(await servers.log()).toEqual(['order', 'child.started', 'said']);
+    expect(await servers.log('yard')).toEqual(['build', 'built', 'run.completed']);
+
+    await servers.start(site('new', { how: 'start' }), { endsOn: Said });
+    await untilRunEnds(servers);
+    const names = ['order', 'child.started', 'said', 'child.ended', 'run.completed'];
+    expect(await servers.log()).toEqual(names);
+    expect((await servers.events())[3]?.payload).toMatchObject({ status: 'completed' });
+  });
+
   it('is begun in the next process when it had not come to that', async () => {
     const isAsked = createDoor();
     const store = onEachWrite(createInMemoryNetworkStore({ durable: true }), (_event, goOn) =>
@@ -154,6 +191,26 @@ describe('a detached run', () => {
     await waitUntil(async () => expect(await said(servers)).toEqual(['completed, rings new']));
     expect(await servers.log('yard')).toEqual(['build', 'run.recovered', 'built', 'run.completed']);
     expect((await servers.log()).filter((name) => name === 'child.ended')).toHaveLength(1);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('that fails in the next process is logged if no agent is told (one is: %s)', async (isTold) => {
+    const staff = (by: string, build: Site['build']) =>
+      site(by, { how: 'detached', build }).slice(0, isTold ? 3 : 2);
+    const servers = deployment();
+    const old = await servers.start(staff('old', untilAborted));
+    await order(old);
+    await wait(SECOND);
+    await soon(old.app.stop());
+    const failure = new Error('no bricks');
+    const next = await servers.start(staff('new', () => Promise.reject(failure)));
+    await waitUntil(async () => expect(await servers.log('yard')).toContain('run.failed'));
+    await wait(10 * SECOND);
+    expect(await said(servers)).toEqual(isTold ? ['failed, rings new'] : []);
+    const logged = next.error.mock.calls.map(([, error]) => error);
+    expect(logged).toEqual(isTold ? [] : [failure]);
   });
 
   it('ends in the time to drain, and is told of then', async () => {

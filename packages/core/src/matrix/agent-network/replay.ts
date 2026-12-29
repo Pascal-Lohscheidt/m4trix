@@ -44,14 +44,20 @@ type Pending = {
 /**
  * Has a run go on from where the log and the notes of it end: says that it does, and gives every
  * agent the events that it has not handled, in their order. When the log ends the run, all that is
- * left is to say so. A run that cannot go on fails with the kind `abandoned`.
+ * left is to say how. A run that cannot go on fails with the kind `abandoned`.
  */
 export const replayRun = (replay: Replay): Effect.Effect<void> =>
   Effect.gen(function* () {
     const { internals, meta, principalId, data, work, unsaid, recall, end } = replay;
     const { run } = internals.runOf(meta);
     if (run.outcome) return;
-    const fail = (why: string): Effect.Effect<void> => Effect.asVoid(end(abandonedOutcome(why)));
+    /** What is left to say in a run that does not go on. */
+    const sayRest = Effect.suspend(() =>
+      Effect.forEach(unsaid(), ({ envelope }) => internals.tellRun(envelope, { toAgents: false })),
+    );
+    const conclude = (outcome: RunOutcome): Effect.Effect<void> =>
+      Effect.asVoid(Effect.andThen(sayRest, end(outcome)));
+    const fail = (why: string): Effect.Effect<void> => conclude(abandonedOutcome(why));
 
     const start = JSON.stringify(data.start.name);
     if (!work.log.some((event) => event.meta.eventId === data.start.eventId)) {
@@ -66,12 +72,12 @@ export const replayRun = (replay: Replay): Effect.Effect<void> =>
     });
     if (ending) {
       const payload = { reason: 'terminal-event' as const, event: ending.name };
-      return yield* Effect.asVoid(end({ status: 'completed', payload }));
+      return yield* conclude({ status: 'completed', payload });
     }
     const pending = pendingIn(replay);
     if (Result.isFailure(pending)) return yield* fail(pending.failure);
     const spent = internals.budgetSpent(run);
-    if (spent) return yield* internals.failOnLimit(meta, spent);
+    if (spent) return yield* Effect.andThen(sayRest, internals.failOnLimit(meta, spent));
 
     recallAsks(run.asks, work);
     const recovered: RunLifecycleEnvelope = {

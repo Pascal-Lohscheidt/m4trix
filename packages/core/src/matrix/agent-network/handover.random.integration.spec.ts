@@ -23,10 +23,16 @@ useFakeProcesses();
 
 async function growWhole(plan: Plan) {
   const forest = createForest(randomFrom(1));
-  plant(await forest.start(), plan);
+  const server = await forest.start();
+  plant(server, plan);
   await forest.over();
-  return { summary: summaryOf(forest.stored), usage: usageOf(forest.stored) };
+  const { stored } = forest;
+  return { summary: summaryOf(stored), usage: usageOf(stored), failures: failuresOf([server]) };
 }
+
+/** What these have logged as failures. */
+const failuresOf = (servers: readonly Server[]): string[] =>
+  servers.flatMap(({ error }) => error.mock.calls.map(([, cause]) => String(cause))).sort();
 
 type Stopping = { readonly server: Server; isStopped: boolean };
 
@@ -76,7 +82,13 @@ async function growWithDeploys(plan: Plan, random: Random, { areMortal = false }
 const from = (first: number, count: number) => Array.from({ length: count }, (_, i) => first + i);
 
 describe('a tree of runs', () => {
-  test.each(from(1, 40))('is the same with deploys (seed %i)', async (seed) => {
+  // The last three have found something once.
+  test.each([
+    ...from(1, 40),
+    1239,
+    2276,
+    2293,
+  ])('is the same with deploys (seed %i)', async (seed) => {
     const random = randomFrom(seed);
     const plan = drawPlan(random);
     const { forest, servers } = await growWithDeploys(plan, random);
@@ -88,9 +100,8 @@ describe('a tree of runs', () => {
     }
     // Unlike after a crash, a step comes to its end, and is known to the next process.
     for (const [id, { results }] of forest.deeds.once) expect(results, id).toHaveLength(1);
-    // Only the end of the tree itself, if that is a failure, and by who saw it.
-    const failures = servers.flatMap(({ error }) => error.mock.calls.map(([, cause]) => cause));
-    expect(failures).toEqual(plan.end === 'throw' ? [new Error(`${plan.id} fails`)] : []);
+    // Who sees a run fail logs that, and nobody else says that something went wrong.
+    expect(failuresOf(servers)).toEqual(whole.failures);
   });
 
   test.each(from(101, 30))('is the same with deploys and crashes (seed %i)', async (seed) => {
