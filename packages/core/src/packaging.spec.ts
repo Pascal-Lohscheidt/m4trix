@@ -76,6 +76,7 @@ describe('runtime support (Node 20+, Edge)', () => {
     expect(Object.keys(output?.inputs ?? {}).sort()).toEqual([
       'src/chat/index.ts',
       'src/matrix/agent-network/child-context.ts',
+      'src/matrix/agent-network/same-json.ts',
       'src/matrix/chat/apply-chat-event.ts',
       'src/matrix/chat/chat-error.ts',
       'src/matrix/chat/chat-files.ts',
@@ -97,18 +98,19 @@ describe('runtime support (Node 20+, Edge)', () => {
       'isRunEnd',
       'userMessage',
     ]);
-    // What a page loads for a chat: 27 kB, 10.5 kB of them on the wire. 3 kB are for following a whole
+    // What a page loads for a chat: 28 kB, 11 kB of them on the wire. 3 kB are for following a whole
     // chat, and for messages that are sent while a run goes on, whatever gets lost: a page that does
     // not follow needs most of it, too, as soon as one of its messages waits. 2 kB are for messages
     // that wait for their turn (`isWaiting`), interrupt or steer: one that steers may be answered in
     // a run that the page did not start. 1 kB is for runs that read several messages, and for those
     // that no message began, such as reports. Less than that is for tasks in the background, which
-    // can be stopped one by one. 0.4 kB are for sending again what a server that is gone did not
-    // begin, 0.2 kB for a decision when somebody else was first, and 0.25 kB for a run that another
-    // server goes on with. Think twice before you raise it.
+    // can be stopped one by one. 1 kB is for what a server that is gone did not begin, and for all
+    // that may come in place of an answer: a login page, or the 500 of a proxy. 0.2 kB are for a
+    // decision when somebody else was first, and 0.25 kB for a run that another server goes on with.
+    // Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(27_200);
-    expect(gzipSync(code).length).toBeLessThan(10_700);
+    expect(code.length).toBeLessThan(28_500);
+    expect(gzipSync(code).length).toBeLessThan(11_250);
   });
 
   test('./chat costs a page that only applies events no more than that function', async () => {

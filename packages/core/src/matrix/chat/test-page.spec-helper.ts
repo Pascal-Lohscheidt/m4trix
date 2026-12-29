@@ -191,6 +191,27 @@ export const silentAfter =
     return new Response(body, response);
   };
 
+/** The server has the request, but its answer takes a while. */
+export const answerLate =
+  (millis: number): Trouble =>
+  async (request, server) => {
+    const response = await server(request);
+    await new Promise((resolve) => setTimeout(resolve, millis));
+    return response;
+  };
+
+/** The server has the request, but something on the way back says `status`. */
+export const answeredWith =
+  (status: number): Trouble =>
+  async (request, server) => {
+    await (await server(request)).body?.cancel();
+    return new Response('<html>', { status, headers: { 'content-type': 'text/html' } });
+  };
+
+/** Something on the way answers the request itself, with a page. */
+export const answersPage: Trouble = async () =>
+  new Response('<html>Log in</html>', { headers: { 'content-type': 'text/html' } });
+
 /** The request takes a while to get to the server. */
 export const slow =
   (millis: number): Trouble =>

@@ -10,21 +10,26 @@
  * fixed generator, and a clock that the test moves.
  *
  * What is sent while a run goes on waits for its turn, steers that run, interrupts it or is refused.
- * Only what a user has stopped before its turn is gone from the chat.
+ * Only what its user has stopped before its turn is gone from the chat, and what waited in a server
+ * that has stopped, when its page was gone, too.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import type { RunPlace } from '../agent-network/run-places.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { ChatError } from './chat-error.js';
+import type { ChatMessage } from './chat-message.js';
 import type { ChatSnapshot } from './create-chat.js';
 import { isRunEnd } from './page-events.js';
 import { generator } from './random-history.spec-helper.js';
 import { refunds } from './support-chat.spec-helper.js';
 import {
+  answeredWith,
+  answerLate,
   answerLost,
   answerStuck,
   answers,
+  answersPage,
   cutAfter,
   lostOnTheWay,
   noAnswer,
@@ -42,6 +47,8 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 /** A user who sent something, or pressed stop, knows by then what came of it. */
 const PATIENCE = 5 * MINUTE;
+/** How long an answer may take. */
+const LONGEST = 9 * MINUTE;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -69,6 +76,10 @@ const awaited = ({ messages }: ChatSnapshot): string[] =>
     ),
   );
 
+/** Whether it is the message with this text. */
+const isBy = ({ parts: [part] }: ChatMessage, text: string): boolean =>
+  part?.type === 'text' && part.text === text;
+
 const textsOf = ({ messages }: Pick<ChatSnapshot, 'messages'>): string[] =>
   messages.flatMap(({ role, parts: [part] }) =>
     role === 'user' && part?.type === 'text' ? [part.text] : [],
@@ -95,10 +106,14 @@ type Asked = {
 
 type Server = Awaited<ReturnType<typeof open>> & {
   readonly whenBusy: (typeof POLICIES)[number];
+  /** Whether a message has come to the server. */
+  readonly isKnown: (text: string) => boolean;
   /** Whether a message had to wait, and never came to its turn. */
   readonly isGone: (text: string) => boolean;
   /** Whether a message became part of the run that went on. */
   readonly isTaken: (text: string) => boolean;
+  /** Whether a server has said that it has a message, before the chat had it. */
+  readonly isAnnounced: (text: string) => boolean;
 };
 
 /** The places that the runs of messages got, by their texts, and whether another run has them. */
@@ -121,7 +136,7 @@ function notePlaces({ network }: Pick<Server, 'network'>, byText: Places): void 
 
 /** A page, with a notebook of all that it was asked, has shown and has sent. */
 function watchedPage(
-  { line, openPage, isGone, isTaken, whenBusy }: Server,
+  { line, openPage, isTaken, isAnnounced, whenBusy, ...server }: Server,
   problems: string[],
   name: string,
   follow: boolean,
@@ -132,6 +147,10 @@ function watchedPage(
   let count = 0;
   let isClosed = false;
   let stoppedAt = Number.NEGATIVE_INFINITY;
+  /** What the user has stopped, or had sent when the page was left: whether the server had it. */
+  const given = new Map<string, boolean>();
+  /** Of these, what the server did not begin. A copy of the request that is late may still do that. */
+  const gone = new Set<string>();
 
   const page = openPage({
     follow,
@@ -160,6 +179,14 @@ function watchedPage(
     return entry;
   };
   const texts = () => asked.flatMap(({ text }) => (text === undefined ? [] : [text]));
+  const giveUp = () => {
+    for (const text of texts()) given.set(text, given.get(text) ?? server.isKnown(text));
+  };
+  const isGone = (text: string) => {
+    const isLost = given.get(text) === false || (given.has(text) && server.isGone(text));
+    if (isLost) gone.add(text);
+    return gone.has(text);
+  };
 
   /** What has to hold at every moment. Called when nothing is in the middle of happening. */
   const check = (): void => {
@@ -172,8 +199,10 @@ function watchedPage(
       const ids = messages.map(({ id }) => id);
       if (new Set(ids).size < ids.length) found(`an id twice: ${ids.join()}`);
       const isTwice = (text: string) => visible.filter((it) => it === text).length > 1;
+      const waits = (text: string) =>
+        messages.some((it) => it.role === 'user' && it.isWaiting && isBy(it, text));
       // The run that took it gives it another id. The page is told that in the answer to it.
-      const isUnknown = (text: string) => isTaken(text) && status === 'running';
+      const isUnknown = (text: string) => isTaken(text) && (status === 'running' || waits(text));
       for (const text of new Set(visible.filter(isTwice))) {
         if (!isUnknown(text)) found(`a message twice: "${text}"`);
       }
@@ -187,9 +216,14 @@ function watchedPage(
         found('an answer that made way for another message is an error');
       }
       if (error && status !== 'failed') {
-        // Of what the user did since: a stop that did not work, one of several decisions.
-        const isOwn = asked.some((it) => it.error === error && it.count === known);
-        if (!isOwn) found(`${status} with the error "${error.message}"`);
+        // Of what the user did since: a stop that did not work, one of several decisions. Or of what
+        // no server takes any more, after one that had it is gone. A stop may fail for several runs.
+        const isOwn = asked.some(
+          (it) =>
+            it.count === known &&
+            (it.error === error || (it.what === 'stop' && it.outcome === 'failed')),
+        );
+        if (!isOwn && !texts().some(waits)) found(`${status} with the error "${error.message}"`);
       }
       if (wasClosed && !isSettled(snapshot)) found(`${status} after it was closed`);
       const isSame = before?.error === error && JSON.stringify(before) === JSON.stringify(snapshot);
@@ -197,7 +231,9 @@ function watchedPage(
       before = snapshot;
     }
     for (const { what, text, at, outcome, error } of asked) {
-      if (outcome === 'open' && Date.now() - at > PATIENCE) {
+      // A page that reads an answer asks the chat only after that.
+      const longest = text !== undefined && isAnnounced(text) ? PATIENCE + LONGEST : PATIENCE;
+      if (outcome === 'open' && Date.now() - at > longest) {
         found(`${what} ${text ?? ''} after ${Date.now() - at} ms`);
       }
       const isPosted = posted.some(({ body }) => text !== undefined && body.includes(`"${text}"`));
@@ -211,6 +247,7 @@ function watchedPage(
     ...page,
     name,
     follow,
+    isGone,
     isClosed: () => isClosed,
     asked,
     check,
@@ -228,6 +265,7 @@ function watchedPage(
     },
     stop: () => {
       const before = new Set(texts());
+      giveUp();
       stoppedAt = Date.now();
       const from = posted.length;
       const stop = ask('stop', chat.stop());
@@ -249,6 +287,7 @@ function watchedPage(
       chat.reload();
     },
     leave: () => {
+      giveUp();
       isClosed = true;
       leave();
       leave = () => {};
@@ -271,7 +310,7 @@ async function randomPages(seed: number) {
     if (dice < 0.1) return { text, error: new Error('model is down') };
     // Time to do something while the model speaks: for some answers a lot of it.
     if (dice < 0.6) return { text, waitFor: sleep(chance() * 30) };
-    if (dice < 0.65) return { text, waitFor: sleep((6 + chance() * 3) * MINUTE) };
+    if (dice < 0.65) return { text, waitFor: sleep(LONGEST - chance() * 3 * MINUTE) };
     const toolCalls = Array.from({ length: chance() < 0.5 ? 1 : 2 }, () => refunds(++calls));
     return { text, toolCalls };
   };
@@ -290,7 +329,10 @@ async function randomPages(seed: number) {
     );
   };
   const isTaken = (text: string) => places.get(text)?.some((it) => it.isTaken()) ?? false;
-  const server: Server = { ...opened, whenBusy, isGone, isTaken };
+  const isKnown = (text: string) => places.has(text);
+  const announced: string[] = [];
+  const isAnnounced = (text: string) => announced.some((body) => body.includes(`"${text}"`));
+  const server: Server = { ...opened, whenBusy, isKnown, isGone, isTaken, isAnnounced };
   const { line } = server;
   const problems: string[] = [];
   let names = 0;
@@ -315,10 +357,14 @@ async function randomPages(seed: number) {
     silentAfter(Math.floor(random() * 3000)),
     silentAfter(0),
     slow(random() * 20 * SECOND),
+    answerLate(random() * 5 * SECOND),
+    answeredWith(random() < 0.5 ? 500 : 520),
+    answersPage,
     // The server has only just begun the run that was sent, or the one that replaces it does.
     async (request: Request, handler: (request: Request) => Promise<Response>) => {
       if (request.method !== 'POST' || request.headers.has('last-event-id'))
         return handler(request);
+      announced.push(await request.clone().text());
       setTimeout(async () => (await line.server(request)).body?.cancel(), 2 * SECOND);
       return Response.json({ error: 'run_id_in_use' }, { status: 409 });
     },
@@ -459,10 +505,11 @@ async function randomPages(seed: number) {
   // What was given back may have arrived all the same, but nothing arrives twice.
   if (new Set(arrived).size < arrived.length) problems.push(`seed ${seed}: ${arrived} twice`);
   const outcomes = all.flatMap(({ asked }) => asked);
-  for (const { what, text, outcome } of outcomes) {
-    if (outcome === 'open') problems.push(`seed ${seed}: ${what} ${text ?? ''} is still open`);
-    if (text !== undefined && outcome === 'done' && !arrived.includes(text) && !isGone(text)) {
-      problems.push(`seed ${seed}: "${text}" has not arrived`);
+  for (const page of all) {
+    for (const { what, text, outcome } of page.asked) {
+      if (outcome === 'open') problems.push(`seed ${seed}: ${what} ${text ?? ''} is still open`);
+      if (text === undefined || outcome !== 'done' || arrived.includes(text)) continue;
+      if (!page.isGone(text)) problems.push(`seed ${seed}: "${text}" has not arrived`);
     }
   }
   const paid = refunded.flat();

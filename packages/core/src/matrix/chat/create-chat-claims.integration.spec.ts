@@ -78,11 +78,11 @@ describe('a message that the server has', () => {
     const { chat, line, lines } = await openPage(['Hello.']);
     line.next('POST', answerLost);
     line.next('POST', inUse);
-    line.next('GET', answers(500));
+    line.next('GET', answers(403));
     const sent = outcomeOf(chat.send('Hi'));
     await pass(SECOND);
     expect(sent.outcome).toBe('done');
-    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { status: 500 } });
+    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { status: 403 } });
     expect(lines()).toEqual(['user: Hi']);
 
     chat.reload();
@@ -252,7 +252,7 @@ describe('a message that is not taken, because a run of somebody else goes on', 
   test('it does not wait for ever for the end of a run that was stopped', async () => {
     const { chat, line } = await openPage([never]);
     await chat.send('Hi');
-    line.next('DELETE', answers(200));
+    line.next('DELETE', answers(200, { cancelled: true }));
     await chat.stop();
     const sent = outcomeOf(chat.send('Something else'));
     await pass(MINUTE);
@@ -575,12 +575,13 @@ describe('a server that has too much to do', () => {
 });
 
 describe('files', () => {
-  /** One that takes a while to read. */
-  const slowFile = () => {
+  /** One that takes a while to read, or to say that it cannot be read. */
+  const slowFile = ({ isGone = false } = {}) => {
     const file = new File(['hi'], 'hi.txt', { type: 'text/plain' });
     const { opened, open: read } = gate();
     const bytes = file.arrayBuffer.bind(file);
-    file.arrayBuffer = () => opened.then(bytes);
+    const gone = () => Promise.reject(new Error('The file is gone'));
+    file.arrayBuffer = () => opened.then(isGone ? gone : bytes);
     return { file, read };
   };
 
@@ -605,6 +606,20 @@ describe('files', () => {
     await pass(SECOND);
     expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'stopped' } });
     expect(line.starts()).toEqual([]);
+  });
+
+  test('that cannot be read hold up nothing that was sent after them', async () => {
+    const { chat, lines } = await openPage(['Hello.']);
+    const { file, read } = slowFile({ isGone: true });
+    const sent = outcomeOf(chat.send('Look', { files: [file] }));
+    const next = outcomeOf(chat.send('Hi'));
+    await pass(SECOND);
+    expect(next.outcome).toBe('open');
+    read();
+    await settle();
+    expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'refused' } });
+    expect(next.outcome).toBe('done');
+    expect(lines()).toEqual(['user: Hi', 'assistant: Hello.']);
   });
 });
 

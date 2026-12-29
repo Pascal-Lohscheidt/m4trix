@@ -503,7 +503,7 @@ function toolFinished(
 ): Messages {
   return changeCall(messages, result.toolCallId, (call) => {
     if (call.state === 'done' || call.state === 'failed' || wasNeverDecided(call)) return call;
-    if (result.refused) return { ...call, state: 'refused' };
+    if (result.refused) return call.state === 'refused' ? call : { ...call, state: 'refused' };
     if (result.background) return { ...call, state: 'done', background: 'running' };
     const finished = { ...call, output: result.output };
     return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };

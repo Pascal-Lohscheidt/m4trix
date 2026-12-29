@@ -15,6 +15,7 @@ import { gate, refunds } from './support-chat.spec-helper.js';
 import {
   answerLost,
   answers,
+  answersPage,
   cutAfter,
   lines,
   lostOnTheWay,
@@ -356,6 +357,17 @@ describe('createChat', () => {
       line.next('DELETE', answers(401));
       await expect(chat.stop()).rejects.toMatchObject({ kind: 'refused', status: 401 });
       expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: { status: 401 } });
+      await chat.stop();
+      expect(await untilStatus('ready')).not.toHaveProperty('error');
+    });
+
+    test('says so when something else answers, such as the page of a login', async () => {
+      const { openPage, line } = await open([never]);
+      const { chat, untilStatus } = openPage();
+      await chat.send('Hi');
+      line.next('DELETE', answersPage);
+      await expect(chat.stop()).rejects.toMatchObject({ kind: 'refused', status: 200 });
+      expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: { status: 200 } });
       await chat.stop();
       expect(await untilStatus('ready')).not.toHaveProperty('error');
     });

@@ -331,6 +331,8 @@ export type RunInfo = {
   /** What was said last of where the run stands in line, while it waits for its place. */
   readonly queuedAs: RunQueuedEnvelope | undefined;
   readonly outcome: RunOutcome | undefined;
+  /** It was cancelled before its first event was stored. Known once it is over in every respect. */
+  readonly neverBegan: boolean;
   /** The run it turned out to be (see `TrackedRun.isDuplicate`). */
   readonly earlier: EarlierRun | undefined;
 };

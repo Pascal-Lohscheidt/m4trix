@@ -15,7 +15,7 @@ import { chatEndpoint } from './chat-endpoint.js';
 import { createChat } from './create-chat.js';
 import { ApprovalRequested, AssistantMessage } from './events.js';
 import { brokenRules } from './provider-rules.spec-helper.js';
-import { refunds } from './support-chat.spec-helper.js';
+import { gate, refunds } from './support-chat.spec-helper.js';
 import { lines, network as lineTo } from './test-page.spec-helper.js';
 
 const closers: Array<() => unknown> = [];
@@ -25,8 +25,11 @@ afterEach(async () => {
 
 const JobDone = AgentNetworkEvent.of('job-done', S.Struct({ what: S.String }));
 
-/** A chat in which a call waits for the user, and a job has ended since. */
-async function openWithReport() {
+/**
+ * A chat in which a call waits for the user, and a job has ended since. That is told `once`: until
+ * then only a page that follows the chat knows that something goes on.
+ */
+async function openWithReport(once?: Promise<void>) {
   const refunded: number[] = [];
   const refund = Tool.of({ name: 'refund', description: 'Gives money back' })
     .input(S.Struct({ amount: S.Number }))
@@ -45,6 +48,7 @@ async function openWithReport() {
     .listensTo([JobDone])
     .emits([AssistantMessage])
     .logic(async ({ triggerEvent, emit }) => {
+      await once;
       const text = `${triggerEvent.payload.what} is done.`;
       const message = { role: 'assistant' as const, content: text };
       emit(AssistantMessage.make({ messageId: crypto.randomUUID(), text, message }));
@@ -62,7 +66,8 @@ async function openWithReport() {
   closers.push(() => app.stop());
   const line = lineTo(chatEndpoint(app).fetch);
   const openPage = () => {
-    const chat = createChat({ url: '/api/chat?chat=42', fetch: line.fetch });
+    const follow = once !== undefined;
+    const chat = createChat({ url: '/api/chat?chat=42', fetch: line.fetch, follow });
     closers.unshift(() => chat.close());
     chat.subscribe(() => {});
     return {
@@ -84,7 +89,7 @@ async function openWithReport() {
   await page.chat.send('Refund it');
   await page.is('awaiting-approval');
   const report = await app.start(JobDone.make({ what: 'The build' }), { contextId: '42' });
-  expect((await report.outcome()).status).toBe('completed');
+  if (!once) expect((await report.outcome()).status).toBe('completed');
   return { page, openPage, model, refunded };
 }
 
@@ -136,6 +141,32 @@ describe('a report between a question to the user and the decision', () => {
     const later = openPage();
     await later.is('ready');
     expect(later.lines()).toEqual([
+      'user: Refund it',
+      'assistant: [refused]',
+      'assistant: The build is done.',
+      'user: Never mind',
+      'assistant: As you like.',
+    ]);
+    expect(refunded).toEqual([]);
+  });
+
+  test('a decision waits for its end; when that takes too long, what is behind it goes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    closers.push(() => vi.useRealTimers());
+    const { opened, open: tell } = gate();
+    const { page, refunded } = await openWithReport(opened);
+    await page.is('running');
+    const decided = page.decide(true);
+    const next = page.chat.send('Never mind');
+    decided.catch(() => {});
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(page.lines()).toEqual(['user: Refund it', 'assistant: [running]', 'user: Never mind']);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(decided).rejects.toMatchObject({ kind: 'busy' });
+    await expect(next).resolves.toBeUndefined();
+    tell();
+    await page.is('ready');
+    expect(page.lines()).toEqual([
       'user: Refund it',
       'assistant: [refused]',
       'assistant: The build is done.',

@@ -2021,6 +2021,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
             startId: run.start?.id,
             queuedAs: run.queuedAs,
             outcome: outcomeHere(run),
+            neverBegan: run.neverBegan,
             earlier: run.earlier,
           }
         );

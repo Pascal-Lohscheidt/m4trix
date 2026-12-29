@@ -20,9 +20,13 @@ export type Sending = {
    * - `posted`: on its way. Nobody knows whether it has arrived.
    * - `lost`: the same, and it is not sent again.
    * - `arrived`: the server has it, but it has not begun, as far as the page knows.
+   * - `kept`: a server had it, but that is gone, and no other one takes it. The user was told that it
+   *   has arrived, so it stays until one does: `lost` says why none did.
    * - `settled`: `messages` have it, or the user has it back.
    */
-  state: 'reading' | 'waiting' | 'posted' | 'lost' | 'arrived' | 'settled';
+  state: 'reading' | 'waiting' | 'posted' | 'lost' | 'arrived' | 'kept' | 'settled';
+  /** The user was told that it has arrived. */
+  isAccepted?: boolean;
   /** Something was before it when it was sent. */
   isBehind?: boolean;
   /** For how long to go on sending it, until the chat has it. */
@@ -33,16 +37,19 @@ export type Sending = {
   line: AbortController;
   /** How stopping it goes, once the user has asked for that: from then on it is not sent (again). */
   stopped?: Promise<unknown>;
-  /** Ends its state when that lasts too long. */
+  /** For when its state lasts too long. */
   timer?: ReturnType<typeof setTimeout>;
   readonly resolve: () => void;
   readonly reject: (reason: ChatError) => void;
 };
 
 /** Whether the server has it, or may have it. */
-export const isOpen = ({ state }: Sending): boolean => state !== 'reading' && state !== 'waiting';
+export const isOpen = ({ state }: Sending): boolean =>
+  !['reading', 'waiting', 'kept'].includes(state);
 
 export const isPosted = ({ state }: Sending): boolean => state === 'posted';
+
+export const isKept = ({ state }: Sending): boolean => state === 'kept';
 
 /** The call that is decided; `undefined` for a message. */
 export const decidedBy = ({ event }: Pick<Sending, 'event'>): string | undefined =>

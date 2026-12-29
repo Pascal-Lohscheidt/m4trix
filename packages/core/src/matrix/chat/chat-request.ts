@@ -25,8 +25,16 @@ type Init = {
   readonly keepalive?: boolean;
 };
 
-/** Answers of a proxy, or of a server that is starting or has too much to do: worth another try. */
-const TEMPORARY = [408, 429, 502, 503, 504];
+/** An answer of a proxy, or of a server that is starting or has too much to do. */
+const isTemporary = (status: number): boolean => [408, 429].includes(status) || status > 501;
+
+/** The server failed: it may do so each time it gets that request, but it may have done it, too. */
+const isServerError = ({ kind, status = 0 }: ChatError): boolean =>
+  kind === 'refused' && status >= 500;
+
+/** Whether the same request may work in a moment. */
+export const isWorthATry = (lost: ChatError): boolean =>
+  lost.kind === 'disconnected' || isServerError(lost);
 
 /** How long a server may take to answer, and to go on with an answer. Then the line is dead. */
 export const ANSWER_LIMIT = 30_000;
@@ -35,8 +43,9 @@ export const ANSWER_LIMIT = 30_000;
 const SLOWEST_UPLOAD = 10;
 
 /** How often to try again before giving up, and for how long: as long as that takes at most. */
-const TRIES = 10;
+export const TRIES = 10;
 const PATIENCE = 60_000;
+const TRIES_TO_FAIL = 3;
 
 /** In how many ms a server that has too much to do wants to be asked again. */
 const pauses = new WeakMap<ChatError, number>();
@@ -55,16 +64,20 @@ export function patience() {
     },
     /**
      * Waits before the next try: longer each time, not at the same time as other pages, and for as
-     * long as the server has asked for. `false` at once when it was enough. Aborting `signal` ends
-     * the wait.
+     * long as the server has asked for. `false` at once when it was enough, which for a server that
+     * fails is soon. Aborting `signal` ends the wait.
      */
-    wait: async (lost: ChatError, signal?: AbortSignal): Promise<boolean> => {
+    wait: async (
+      lost: ChatError,
+      signal?: AbortSignal,
+      most = isServerError(lost) ? TRIES_TO_FAIL : TRIES,
+    ): Promise<boolean> => {
       const longest = Math.min(10_000, 250 * 2 ** tries);
       const wait = (pauses.get(lost) ?? longest / 2) + (Math.random() * longest) / 2;
       tries += 1;
       // A computer that was asleep has not been trying all that time.
       spent += Math.min(ANSWER_LIMIT, Date.now() - from) + wait;
-      if (tries > TRIES || spent > PATIENCE) return false;
+      if (tries > most || spent > PATIENCE) return false;
       await new Promise<void>((resolve) => {
         const end = (): void => {
           clearTimeout(timer);
@@ -130,7 +143,7 @@ export async function request(
   const said = (body as { error?: unknown } | null | undefined)?.error;
   const code = typeof said === 'string' ? said : undefined;
   const error = new ChatError(
-    TEMPORARY.includes(status) ? 'disconnected' : 'refused',
+    isTemporary(status) ? 'disconnected' : 'refused',
     `The server answered ${status}${code === undefined ? '' : ` (${code})`}`,
     { status, code },
   );

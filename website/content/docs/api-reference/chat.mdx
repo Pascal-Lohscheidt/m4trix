@@ -91,16 +91,16 @@ Whoever reads it counts as a reader of every run in the chat, so these go on. `a
 | `busy` | A run goes on, and the endpoint has `whenBusy: 'reject'`. Or the message could not be sent for two minutes, because of what is before it | no |
 | `stopped` | You called `stop()` before the server had it | no |
 | `disconnected` | The server cannot be reached. The message may have arrived all the same: `reload()` shows it then | yes |
-| `refused` | The server answered with an error, or a file could not be read | yes |
+| `refused` | The server answered with an error, or a file could not be read. With an `error.status` of 500 or more the message may have arrived all the same: `reload()` shows it then | yes |
 
 You need not wait for the promise: nothing complains when it rejects.
 
-**A message that the server has stays in the chat.** When its page is closed before it is its turn, it is stored all the same, and the user finds it there. When the server stops before that, the page sends it again.
+**A message that the server has stays in the chat.** When its page is closed before it is its turn, it is stored all the same, and the user finds it there. When the server stops before that, the page sends it to the next one. If that does not take it, for example because the login has expired, the message stays on the page with `isWaiting: true`, and the status is `failed`. The page sends it again when the user comes back to it or writes something else, and with `reload()`. `stop()` takes it back.
 
 **How long it waits:**
 
 - 30 seconds for an answer. A message with files has more time, by its size.
-- When an answer does not come or a connection is lost, it tries again, up to 10 times and for about a minute. The message still counts once: each has an [`Idempotency-Key`](io-adapters.md#send-a-request-again) of its own. When the server says `Retry-After`, it waits for that long, if the minute allows it.
+- When an answer does not come or a connection is lost, it tries again, up to 10 times and for about a minute. The message still counts once: each has an [`Idempotency-Key`](io-adapters.md#send-a-request-again) of its own. When the server says `Retry-After`, it waits for that long, if the minute allows it. After a status of 500 it tries 3 times more.
 
 | `status` | |
 |----------|---|

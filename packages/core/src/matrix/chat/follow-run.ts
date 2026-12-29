@@ -1,11 +1,13 @@
 import { ChatError } from './chat-error.js';
 import {
   type ChatRequestOptions,
+  isWorthATry,
   newId,
   parseJson,
   patience,
   piecesOf,
   request,
+  TRIES,
 } from './chat-request.js';
 import { CHAT_RUNS, RunEndName } from './event-names.js';
 import { isRunEnd, type RunEndEvent } from './page-events.js';
@@ -183,22 +185,21 @@ export async function* follow(
     } catch (error) {
       lost = error as ChatError;
       isGone = lost.code === 'run_not_found' && isBeforeRun(position) && canSendAgain;
-      if (lost.kind !== 'disconnected' && !isServerError(lost) && !isGone) throw lost;
+      if (!isWorthATry(lost) && !isGone) throw lost;
     }
     if (signal?.aborted) return;
     if (isGone) position = undefined;
     if (isMiss) misses += 1;
-    const isLost = lost.kind === 'disconnected' || isGone;
-    if (position === undefined && !(isLost && canSendAgain)) throw lost;
-    if (!(await patient.wait(lost, signal))) throw lost;
+    const hasBegun = position !== undefined;
+    if (!hasBegun && !canSendAgain) throw lost;
+    if (!(await patient.wait(lost, signal, hasBegun ? TRIES : undefined))) throw lost;
     if (position === undefined && once?.maySendAgain() === false) return;
   }
 }
 
-const isServerError = ({ status = 0 }: ChatError): boolean => status >= 500;
-
 /** Whether a position is that before the first event of a run, which waits for its turn. */
-const isBeforeRun = (position: string | undefined): boolean => /\/~[^/]*$/.test(position ?? '');
+export const isBeforeRun = (position: string | undefined): boolean =>
+  /\/~[^/]*$/.test(position ?? '');
 
 /** The end of a run with its server. */
 const isShutDown = (event: FollowedEvent): boolean =>

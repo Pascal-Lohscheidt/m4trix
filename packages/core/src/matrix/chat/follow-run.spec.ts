@@ -186,8 +186,8 @@ describe('followRun', () => {
     });
 
     test('says so when the server refuses it the second time', async () => {
-      const { fetch, asked } = answering(new TypeError('offline'), json(500, {}));
-      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 500 });
+      const { fetch, asked } = answering(new TypeError('offline'), json(403, {}));
+      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 403 });
       expect(asked).toHaveLength(2);
     });
 
@@ -379,9 +379,20 @@ describe('followRun', () => {
       expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 403 });
     });
 
-    test('a server that fails is not asked again to start', async () => {
-      const { fetch } = answering(new Response('Internal Server Error', { status: 500 }));
-      expect((await read({ start, fetch })).error).toMatchObject({ kind: 'refused', status: 500 });
+    test('a server that fails is asked a few times to start, always with the same key', async () => {
+      const failing = () => new Response('Internal Server Error', { status: 500 });
+      const always = answering(failing(), failing(), failing(), failing());
+      const { error } = await read({ start, fetch: always.fetch });
+      expect(error).toMatchObject({ kind: 'refused', status: 500 });
+      expect(new Set(keysOf(always.asked)).size).toBe(1);
+      expect(always.asked).toHaveLength(4);
+
+      // It may have begun the run, and only its answer did not come through.
+      const once = answering(failing(), stream(begun, durable(completed)));
+      expect(await read({ start, fetch: once.fetch })).toMatchObject({
+        names: [completed.name],
+        error: undefined,
+      });
     });
 
     test('a page in place of a stream, such as a login, is an error', async () => {

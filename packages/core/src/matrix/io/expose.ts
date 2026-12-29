@@ -447,11 +447,13 @@ export function createInteractiveStream<
    * The position a client has before it gets an event of the run `runId`, which has the event that
    * `asked` was to begin with.
    */
-  const startIdOf = (plane: EventPlane, asked: RunMeta, eventId: string, runId: string): string =>
-    inspectRun(plane, asked.runId)?.queuedAs
-      ? // Its event is not stored yet.
-        idBefore({ ...asked, eventId })
+  const startIdOf = (plane: EventPlane, asked: RunMeta, eventId: string, runId: string): string => {
+    const { queuedAs, neverBegan } = inspectRun(plane, asked.runId) ?? {};
+    // Its event is not stored yet, or never will be.
+    return queuedAs || neverBegan
+      ? idBefore({ ...asked, eventId })
       : (sseEventId({ ...asked, runId, eventId }) as string);
+  };
   const idOfOn =
     (plane: EventPlane | undefined) =>
     (envelope: Envelope): string | undefined => {
@@ -634,6 +636,8 @@ export function createInteractiveStream<
           return yield* runOwn(() => answer(stream, first));
         }
         const own = starts[0]?.own.run;
+        // When an app stops, some runs end before their event is stored. Only then it is known which.
+        if (own?.run.outcome()?.status === 'cancelled') yield* own.run.awaitConcluded;
         const stream = createExposedStream({
           ...common,
           // A stream without a run of its own ends with the app.

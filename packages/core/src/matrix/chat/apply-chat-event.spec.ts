@@ -561,6 +561,19 @@ describe('applyChatEvent', () => {
     }
   });
 
+  test('changes nothing with the word that a call did not run, once the user has declined it', () => {
+    const asked = shows(
+      [user('Refund it'), step('m1', says('', call('a'))), asks('a')],
+      [decides('a', false, 'too much')],
+    );
+    const refused = { output: 'The user declined.', isError: true, refused: true };
+
+    const told = ToolFinished.make({ toolCallId: 'a', toolName: 'refund', ...refused });
+
+    expect(callsIn(asked).a).toMatchObject({ state: 'refused', approved: false });
+    expect(applyChatEvent(asked, told)).toBe(asked);
+  });
+
   test('changes nothing for a whole turn it has shown, also when the model once said nothing', () => {
     const typed = AssistantMessage.make({
       messageId: 'm3',

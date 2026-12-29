@@ -1,4 +1,5 @@
 import { isChildContext } from '../agent-network/child-context.js';
+import { isSameJson } from '../agent-network/same-json.js';
 import type { AcceptedRun } from '../io/types.js';
 import { applyChatEvent, type ChatEventLike, isWaiting } from './apply-chat-event.js';
 import { ChatError } from './chat-error.js';
@@ -7,14 +8,16 @@ import type { ChatMessage } from './chat-message.js';
 import {
   ANSWER_LIMIT,
   type ChatRequestOptions,
+  isWorthATry,
   newId,
   parseJson,
   patience,
   request,
+  TRIES,
   textOf,
 } from './chat-request.js';
 import { CHAT_RUNS, ChatEventName, RUN_QUEUED, RunEndName } from './event-names.js';
-import { type FollowedEvent, follow, isCutOff, isTheEnd } from './follow-run.js';
+import { type FollowedEvent, follow, isBeforeRun, isCutOff, isTheEnd } from './follow-run.js';
 import {
   approvalDecided,
   type ChatFile,
@@ -29,6 +32,7 @@ import {
   callsIn,
   decidedBy,
   isIn,
+  isKept,
   isOpen,
   isPosted,
   isShown,
@@ -109,9 +113,15 @@ export type Chat = {
    * - `stopped`: `stop()` came before the server had it.
    * - `disconnected`: the server could not be reached for a minute; a large message has more time.
    *   It may have arrived all the same: `reload()` shows it then.
-   * - `refused`: the server does not want it, or a file could not be read.
+   * - `refused`: the server does not want it, or a file could not be read. With a `status` of 500 or
+   *   more the server has failed, and may have it all the same.
    *
    * The snapshot has the last two as its `error`.
+   *
+   * A message that waits may lose the server that has it. Then the page sends it to the next one. If
+   * that does not take it, e.g. because the login has expired, the message stays with `isWaiting`, and
+   * the status is `failed`. It is sent again when the user comes back to the page or sends something
+   * else, and by `reload()`. `stop()` takes it back.
    */
   readonly send: (
     text: string,
@@ -160,6 +170,9 @@ const TURN_LIMIT = 120_000;
 
 /** After how long a page that follows the chat asks again a server that it could not reach. */
 const PAUSE = 30_000;
+
+/** After how long it asks about a message that the server has, and of which it hears nothing. */
+const UNHEARD = 10_000;
 
 /**
  * A chat with a `chatEndpoint` as a small store, for any framework or none:
@@ -229,6 +242,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   let isStale = false;
   /** The runs that the server knew nothing of when the page came to it last. */
   let doubts = '';
+  /** For when a page that follows the chat, and has no line, asks again. */
+  let pause: ReturnType<typeof setTimeout> | undefined;
   /** Aborted, and replaced, when something happens that somebody may wait for. */
   let bell = new AbortController();
 
@@ -243,9 +258,14 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   };
 
   /** Whether the user sent something of which nobody knows yet what comes of it. */
-  const isSending = (): boolean => sendings.some(({ state }) => state !== 'arrived');
+  const isSending = (): boolean =>
+    sendings.some((sending) => sending.state !== 'arrived' && !isKept(sending));
 
-  const isRunning = (): boolean => isSending() || going.size > 0 || (sendings.length > 0 && !error);
+  const isRunning = (): boolean =>
+    isSending() || going.size > 0 || (sendings.some(isOpen) && !error);
+
+  /** What is wrong with the chat, or else with what no server takes. */
+  const problem = (): ChatError | undefined => error ?? sendings.find(isKept)?.lost;
 
   /** Whether something goes on or waits that the user has not stopped. */
   const isBusy = (): boolean => [...going.keys()].some((runId) => !stops.has(runId));
@@ -253,7 +273,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   const statusWith = (shown: ReadonlyArray<ChatMessage>): ChatStatus => {
     if (session && isRunning()) return 'running';
     if (isLoading) return 'loading';
-    if (error) return 'failed';
+    if (problem()) return 'failed';
     return turnOf(shown) === 'awaiting-approval' ? 'awaiting-approval' : 'ready';
   };
 
@@ -266,12 +286,13 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       const own = sendings.filter((sending) => !isShown(messages, sending)).map(shownAs);
       shown = [...own, ...stoppedTasks].reduce(applyChatEvent, messages);
       // With something of the user on top, not all that happens below it can be seen.
-      if ((sendingsBefore[0] ?? sendings[0]) && isEqual(shown, before)) shown = before;
+      if ((sendingsBefore[0] ?? sendings[0]) && isSameJson(shown, before)) shown = before;
       shownFrom = from;
     }
     const status = statusWith(shown);
-    if (shown === before && status === snapshot.status && error === snapshot.error) return;
-    snapshot = { messages: shown, status, ...(error && { error }) };
+    const reason = problem();
+    if (shown === before && status === snapshot.status && reason === snapshot.error) return;
+    snapshot = { messages: shown, status, ...(reason && { error: reason }) };
     for (const listener of [...listeners]) listener();
   };
 
@@ -299,33 +320,72 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     sendings = sendings.filter((other) => other !== sending);
   };
 
-  /** The user has it back. */
+  /** The user has it back. But one that a server had once stays: nobody has its text any more. */
   const giveBack = (sending: Sending, reason: ChatError): void => {
     if (sending.state === 'settled') return;
+    const { kind } = reason;
+    const isOver = kind === 'stopped' || kind === 'failed' || stops.has(sending.runId);
+    if (sending.isAccepted && !isOver) {
+      clearTimeout(sending.timer);
+      sending.state = 'kept';
+      sending.lost = reason;
+      sending.isBehind = true;
+      sendings = [...sendings];
+      // One that follows the chat goes on without the user, as in `work`: here while its line is open.
+      if (isFollowing && isWorthATry(reason)) {
+        sending.timer = setTimeout(() => {
+          if (!reading) return;
+          sendAgain();
+          goOn();
+        }, PAUSE);
+      }
+      return;
+    }
     settle(sending);
     sending.reject(reason);
     // Nothing is wrong with the chat, and the user knows of the other run, or has pressed stop.
-    if (reason.kind === 'busy' || reason.kind === 'stopped') return;
+    if (kind === 'busy' || kind === 'stopped') return;
     error = reason;
+    // The server has said no to this: that is so also when the page knows again how the chat stands.
+    if (kind === 'refused') isBehind = false;
   };
 
   /** It may be sent, once nothing is before it. */
   const isReady = (sending: Sending): void => {
+    clearTimeout(sending.timer);
     sending.state = 'waiting';
     // It may have been sent before, to a server that is gone.
     sending.line = new AbortController();
     sending.stopped = undefined;
+    // Then nobody waits for its promise any more.
+    if (sending.isAccepted) return;
     sending.timer = setTimeout(() => {
       giveBack(sending, BUSY());
       update();
+      goOn();
     }, TURN_LIMIT);
+  };
+
+  /** What no server took may be sent once more. */
+  const sendAgain = (): void => {
+    for (const sending of sendings.filter(isKept)) {
+      sending.lost = undefined;
+      sending.patient = undefined;
+      isReady(sending);
+    }
   };
 
   /** The server has it. */
   const arrive = (sending: Sending, lastEventId?: string): void => {
+    // The line of the chat may have said more already.
+    if (sending.state === 'settled') return;
     clearTimeout(sending.timer);
     sending.state = 'arrived';
     if (lastEventId) sending.eventId = partsOf(lastEventId)[2];
+    // The page may never hear of it: its line may be with another server than the one that has it.
+    sending.timer = setTimeout(() => {
+      if (!going.has(sending.runId)) refresh();
+    }, UNHEARD);
     sendings = [...sendings];
     ring();
   };
@@ -372,23 +432,23 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   };
 
   const goesOn = (runId: string, how: true | string): void => {
-    // Whatever became of the run before.
-    if (!going.has(runId)) error = undefined;
+    // Whatever became of the run before. What the user did in vain stays until this one is over.
+    if (!going.has(runId) && error?.kind === 'failed') error = undefined;
     going.set(runId, how);
   };
 
   const end = (event: FollowedEvent & RunEndEvent): void => {
     const { runId } = event.meta;
-    const isTurnless = typeof going.get(runId) === 'string';
+    const how = going.get(runId);
     going.delete(runId);
-    over.add(runId);
     ring();
     const reason = event.name === RunEndName.cancelled ? event.payload.reason : undefined;
-    const sending = sendings.find((it) => it.runId === runId && it.state === 'arrived');
     // It waited in a server that is gone: who has sent it sends it again.
-    if (isTurnless && reason === 'shutdown') return;
+    if (how !== true && reason === 'shutdown') return;
+    over.add(runId);
+    const sending = sendings.find((it) => it.runId === runId && it.state === 'arrived');
     // What it was to decide is on the page already.
-    if (isTurnless && !sending) isStale = true;
+    if (how !== undefined && how !== true && !sending) isStale = true;
     // Somebody who stopped it knows. After an interruption the chat goes on.
     const isKnown = reason === 'requested' || reason === 'interrupted';
     const failure = isKnown ? undefined : failureOf(event);
@@ -420,7 +480,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     // Somebody may want to know when a task is over.
     return (
       isHidden() &&
-      !sendings.length &&
+      !isSending() &&
       !callsIn(messages).some(({ background }) => background === 'running')
     );
   };
@@ -431,8 +491,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
    */
   const followChat = async (after: string): Promise<boolean> => {
     const line = new AbortController();
+    if (isStale) line.abort();
     reading = { line, isOfChat: true };
-    isStale = false;
     post();
     const how = { ...options, lastEventId: after, signal: line.signal };
     try {
@@ -459,13 +519,14 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     if (!session) {
       giveUp();
       update();
-    } else if (reading?.isOfChat) {
-      isStale = true;
-      reading.line.abort();
-    } else {
+      return;
+    }
+    // An answer that is on its way may be from before whatever has happened now.
+    isStale = true;
+    if (!reading?.isOfChat) {
       isLooking = true;
       work();
-    }
+    } else if (!asking) reading.line.abort();
   };
 
   /** Asks how the chat stands; `undefined` when that is not known, and nobody is told. */
@@ -477,11 +538,10 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       return await insist(
         () => readChat(url, line.signal, options, loaded?.tag),
         () => line.signal,
-        (lost) => lost.kind === 'disconnected' && !isQuiet && !isAborted(),
+        (lost) => isWorthATry(lost) && !isQuiet && !isAborted(),
       );
     } catch (reason) {
-      if (isAborted() || (isQuiet && (reason as ChatError).kind === 'disconnected'))
-        return undefined;
+      if (isAborted() || (isQuiet && isWorthATry(reason as ChatError))) return undefined;
       throw reason;
     } finally {
       asking = undefined;
@@ -499,6 +559,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
   const load = async (isQuiet = false, queued?: Sending): Promise<boolean> => {
     for (let isFirst = true; ; isFirst = false) {
       if (!session) return true;
+      isStale = false;
       const arrived = sendings.filter(({ state }) => state === 'arrived');
       // What the server has of this page has to come out, unless the stream of its run tells.
       const isAwaited = isFollowing || (!queued && arrived.length > 0);
@@ -532,15 +593,16 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       settleKnown();
       for (const sending of arrived) {
         if (sending.state !== 'arrived' || isShown(messages, sending)) continue;
-        // Nothing goes on any more that the user has stopped, and the chat does not have it.
-        if (stops.has(sending.runId)) giveBack(sending, STOPPED());
+        // It was stopped before its turn, by the user or on another page.
+        if (stops.has(sending.runId) || over.has(sending.runId)) giveBack(sending, STOPPED());
         else {
           // It waited in a server that is gone, or one has not begun it yet.
           sending.lost = MISSING();
           isReady(sending);
         }
       }
-      if (isDone()) return true;
+      sendAgain();
+      if (isDone() && !isStale) return true;
       update();
       if (!(await followChat(after))) return true;
       // Whatever the tag says: the page has shown something that is not so.
@@ -556,18 +618,26 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     let last: (FollowedEvent & RunEndEvent) | undefined;
     for await (const piece of follow(withIds(url, 'run', runId), how, { once })) {
       const { events, lastEventId } = piece;
-      if (sending.state === 'posted') {
+      // A server has it. When that is gone, the next one has it, with another id.
+      const isNext = sending.state === 'arrived' && events.length === 0;
+      if (isPosted(sending) || isNext) {
         arrive(sending, lastEventId);
         const [contextId, first = runId] = lastEventId ? partsOf(lastEventId) : [];
-        if (first === runId || !decidedBy(sending)) {
-          const meta = { runId, contextId, eventId: sending.eventId };
-          messages = applyChatEvent(messages, { ...sending.event, meta });
+        const { event, eventId } = sending;
+        const others = isNext ? messages.filter((message) => message.runId !== runId) : messages;
+        if (!decidedBy(sending) && eventId && isBeforeRun(lastEventId)) {
+          // It has no place in the chat yet: the page keeps it until then.
+          const meta = { runId, contextId, causationId: eventId };
+          messages = applyChatEvent(others, { name: RUN_QUEUED, payload: { event }, meta });
+          goesOn(runId, eventId);
+        } else if (first === runId || !decidedBy(sending)) {
+          messages = applyChatEvent(others, { ...event, meta: { runId, contextId, eventId } });
           settle(sending);
-          going.set(runId, true);
+          goesOn(runId, true);
         } else {
           // Somebody else has decided before, and more may have happened since. This stream begins with
           // their decision: until that comes, the page shows its own.
-          going.set(first, true);
+          goesOn(first, true);
           isLooking = true;
         }
         sending.resolve();
@@ -576,17 +646,11 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         if (!session || isLoading) line.abort();
         post();
       }
-      const isQueued = events.some(({ name }) => name === RUN_QUEUED);
-      if (isQueued && sending.state === 'settled') {
-        // It has no place yet: the page keeps it until then.
-        sending.state = 'arrived';
-        sendings = [sending, ...sendings];
-      }
       events.forEach(take);
       last = events.find(isTheEnd);
       if (last) break;
       update();
-      if (!isQueued) continue;
+      if (!events.some(({ name }) => name === RUN_QUEUED)) continue;
       // What the run before it does is not among its events.
       isLooking = true;
       if (await load(true, sending)) return;
@@ -615,13 +679,18 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       },
       options,
     );
-    // Whatever becomes of the rest of the answer, the server has it.
     const text = await textOf(response, line.signal).catch(() => '');
-    arrive(sending, (parseJson(text) as AcceptedRun | undefined)?.lastEventId);
+    const run = parseJson(text) as AcceptedRun | null | undefined;
+    // After a 202 the server has it, whatever becomes of the rest of the answer.
+    if (response.status !== 202 && !run?.runId) throw notOurs(response);
+    arrive(sending, run?.lastEventId);
     sending.lost = undefined;
     sending.resolve();
     settleKnown();
     update();
+    // The page may have heard that it is over before it heard this, and nobody says it again.
+    const isOver = stops.has(runId) || over.has(runId);
+    if (isOver && (sending.state as string) === 'arrived') refresh();
   };
 
   /** Brings what the user sent to the server, once. */
@@ -646,10 +715,10 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         () => bell.signal,
         (reason) =>
           // A run that awaits a decision does not take long: neither does one that is in its way.
-          (reason.kind === 'disconnected' ||
+          (isWorthATry(reason) ||
             (reason.code === IN_ITS_WAY && decidedBy(sending) !== undefined)) &&
           // Also when the page is closed, if the user was told that it has arrived.
-          (session !== undefined || sending.lost !== undefined) &&
+          (session !== undefined || sending.isAccepted === true) &&
           !sending.stopped &&
           isPosted(sending),
         sending.patient,
@@ -664,14 +733,14 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       }
       // It was only the answer that got lost.
       const isThere = lost.code === 'run_id_in_use';
-      if (isThere || (sending.stopped && lost.kind === 'disconnected')) {
+      if (isThere || (sending.stopped && isWorthATry(lost))) {
         // Once its run is stopped, the chat says whether it has arrived.
         if (!isThere) sending.state = 'lost';
         ring();
         try {
           if (!isThere) await sending.stopped;
           sending.lost = isThere ? undefined : MISSING();
-          if ((sending.state as string) !== 'settled') arrive(sending);
+          arrive(sending);
           update();
           return refresh();
         } catch (failure) {
@@ -690,7 +759,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
 
   /** What is to be sent next, if it may be: in their order, and a decision not while a run goes on. */
   const nextToSend = (): Sending | undefined => {
-    const next = sendings.find(({ state }) => state !== 'arrived');
+    const next = sendings.find((it) => it.state !== 'arrived' && !isKept(it));
     if (next?.state !== 'waiting' || (decidedBy(next) && going.size > 0)) return undefined;
     return next;
   };
@@ -734,38 +803,48 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       if (!isLooking || !session) update();
     }
     isWorking = false;
+    if (!isFollowing) return;
+    // It had to wait for a run, but the page has lost sight of that.
+    if (nextToSend()) return post();
     const { status = 0 } = error ?? {};
     // It goes on without the user, unless the server has said that it does not want that.
-    if (isFollowing && error && (status < 400 || status >= 500)) setTimeout(look, PAUSE);
+    clearTimeout(pause);
+    if (session && (status < 400 || status >= 500)) pause = setTimeout(look, PAUSE);
   };
 
   const look = (): void => {
     if (!session) return;
-    if (reading) {
+    // A server may take now what none took before: the user may have logged in elsewhere.
+    if (reading && (isHidden() || !sendings.some(isKept))) {
       if (isDone()) reading.line.abort();
       return;
     }
     if (isRunning() || isLoading || asking || isHidden()) return;
-    isLooking = true;
+    refresh();
+  };
+
+  const loadAnew = (): void => {
+    isLoading = true;
+    error = undefined;
+    sendAgain();
+    update();
     work();
   };
 
   const open = (): void => {
     if (session) return;
     session = new AbortController();
-    isLoading = true;
-    error = undefined;
     for (const type of ['visibilitychange', 'focus', 'online']) {
       globalThis.addEventListener?.(type, look, { signal: session.signal });
     }
-    update();
-    work();
+    loadAnew();
   };
 
   const close = (): void => {
     if (!session) return;
     session.abort();
     session = undefined;
+    clearTimeout(pause);
     asking?.line.abort();
     reading?.line.abort();
     reading = undefined;
@@ -784,7 +863,10 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         state: 'reading',
         isBehind: isBusy() || sendings.some(({ runId }) => !stops.has(runId)),
         line: new AbortController(),
-        resolve,
+        resolve: () => {
+          sending.isAccepted = true;
+          resolve();
+        },
         reject,
       };
       sendings = [...sendings, sending];
@@ -801,6 +883,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         (reason) => {
           giveBack(sending, reason);
           update();
+          goOn();
         },
       );
     });
@@ -832,7 +915,9 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       // By now. The answer may come from before it has arrived, or after its end.
       const isKnown = !mayCome();
       try {
-        await request(target, { method: 'DELETE', keepalive: true }, options);
+        const response = await request(target, { method: 'DELETE', keepalive: true }, options);
+        const body = parseJson(await textOf(response)) as { cancelled?: true } | null | undefined;
+        if (!body?.cancelled) throw notOurs(response);
         return true;
       } catch (reason) {
         const { status, message } = reason as ChatError;
@@ -909,6 +994,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
     },
     send: (text, { files } = {}) => {
       open();
+      // In the order in which the user has written them.
+      sendAgain();
       const given = Array.from(files ?? []);
       const read = given.filter((file) => !(file instanceof Blob)) as ChatFile[];
       return start(
@@ -932,7 +1019,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       const known: string[] = [];
       for (const sending of sendings) {
         const { state, runId } = sending;
-        if (state === 'reading' || state === 'waiting') giveBack(sending, STOPPED());
+        if (!isOpen(sending)) giveBack(sending, STOPPED());
         else if (state === 'arrived') known.push(runId);
         else {
           sending.stopped = stopAll([runId]);
@@ -953,10 +1040,7 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
       if (isRunning() || isLoading) return;
       asking?.line.abort();
       reading?.line.abort();
-      isLoading = true;
-      error = undefined;
-      update();
-      work();
+      loadAnew();
     },
     close,
   };
@@ -971,13 +1055,13 @@ type Loaded = Omit<StoredChat, 'messages'> & { readonly tag: string | undefined 
 async function insist<T>(
   work: () => Promise<T>,
   signal: () => AbortSignal,
-  isWorthIt = ({ kind }: ChatError): boolean => kind === 'disconnected',
+  isWorthIt = isWorthATry,
   patient = patience(),
   lost?: ChatError,
 ): Promise<T> {
   for (let reason = lost; ; ) {
     if (reason) {
-      const isOver = !isWorthIt(reason) || !(await patient.wait(reason, signal()));
+      const isOver = !isWorthIt(reason) || !(await patient.wait(reason, signal(), lost && TRIES));
       if (isOver || !isWorthIt(reason)) throw reason;
     }
     try {
@@ -1000,6 +1084,10 @@ const MISSING = (): ChatError =>
   new ChatError('disconnected', 'The server had the message, but the chat does not');
 
 const STOPPED = (): ChatError => new ChatError('stopped', 'Stopped before the server had it');
+
+/** Something on the way says that all is well, e.g. the page of a login that a request was led to. */
+const notOurs = ({ status }: Response): ChatError =>
+  new ChatError('refused', 'The answer does not come from a chatEndpoint', { status });
 
 /** Nobody has to wait for the promise: what goes wrong is in the snapshot. */
 function toldBySnapshot<T>(promise: Promise<T>): Promise<T> {
@@ -1025,9 +1113,6 @@ const partsOf = (lastEventId: string): string[] =>
     .replace(/\/~([^/]*)$/, '/$1')
     .split('/')
     .map(decodeURIComponent);
-
-const isEqual = (one: unknown, other: unknown): boolean =>
-  JSON.stringify(one) === JSON.stringify(other);
 
 /** To compare: without what sub-agents say, which only those see who follow the run. */
 const asLoaded = (messages: ReadonlyArray<ChatMessage>): string =>
@@ -1060,10 +1145,8 @@ async function readChat(
 ): Promise<{ readonly chat?: StoredChat; readonly tag?: string | null }> {
   const headers = known === undefined ? undefined : { 'If-None-Match': known };
   const response = await request(url, { method: 'GET', signal, headers }, options);
-  const { status } = response;
-  if (status === 304) return {};
+  if (response.status === 304) return {};
   const chat = parseJson(await textOf(response, signal)) as StoredChat | null | undefined;
   if (Array.isArray(chat?.messages)) return { chat, tag: response.headers.get('etag') };
-  // Such as the page of a login that the request was led to.
-  throw new ChatError('refused', 'The server answered with something that is no chat', { status });
+  throw notOurs(response);
 }

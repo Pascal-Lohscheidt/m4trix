@@ -5,17 +5,24 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ModelScript } from '../../testing/scripted-model.js';
+import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import type { ChatEndpointOptions } from './chat-endpoint.js';
 import type { ChatError } from './chat-error.js';
 import type { ChatSnapshot } from './create-chat.js';
-import { answersOnCue } from './support-chat.spec-helper.js';
+import { userMessage } from './page-events.js';
+import { callsIn } from './sending.js';
+import { answersOnCue, refunds } from './support-chat.spec-helper.js';
 import {
+  answeredWith,
+  answerLate,
   answerLost,
   answerStuck,
   answers,
+  answersPage,
   cutAfter,
   lines,
   noAnswer,
+  silentAfter,
   slow,
   type Trouble,
   testPages,
@@ -43,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const open = testPages(afterEach);
@@ -266,6 +274,143 @@ describe.each([true, false])('a message during a run, with follow: %s', (follow)
     expect(shown()).toEqual(first);
   });
 
+  test('it is stopped before the page hears that the server has it: it is not there', async () => {
+    const { chat, line, shown } = await midAnswer(follow);
+    line.next('POST', answerLate(2 * SECOND));
+    const sent = outcomeOf(chat.send('Second'));
+    await settle();
+    const stopped = outcomeOf(chat.stop());
+    await pass(MINUTE);
+    expect(stopped.outcome).toBe('done');
+    expect(sent.outcome).not.toBe('open');
+    expect(shown()).toEqual(cancelled);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    expect(chat.getSnapshot().error).toBeUndefined();
+  });
+
+  test('a page answers in place of the server: the user has it back', async () => {
+    const { chat, line, shown } = await midAnswer(follow);
+    line.next('POST', answersPage);
+    await expect(chat.send('Second')).rejects.toMatchObject({ kind: 'refused', status: 200 });
+    expect(shown()).toEqual(first);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: { kind: 'refused' } });
+  });
+
+  test.each([500, 520])('it has arrived, but a %i comes back: it is there once', async (status) => {
+    const { chat, line, shown, answer, agrees } = await midAnswer(follow);
+    line.next('POST', answeredWith(status));
+    const sent = outcomeOf(chat.send('Second'));
+    await pass(2 * SECOND);
+    expect(sent.outcome).toBe('done');
+    answer('First');
+    answer('Second');
+    await pass(SECOND);
+    expect(shown()).toEqual([...first, ...second]);
+    expect(chat.getSnapshot().status).toBe('ready');
+    await agrees();
+  });
+
+  test('its server is gone, and the next one does not take it: it stays until it does', async () => {
+    const { chat, answer, restart, script, shown, spoil, agrees } = await midAnswer(follow);
+    const sent = outcomeOf(chat.send('Second'));
+    await settle();
+    expect(sent.outcome).toBe('done');
+    await restart(script);
+    const heal = spoil('POST', answers(401));
+    await pass(5 * SECOND);
+    // Nobody could put its text back where it was written.
+    expect(shown()).toEqual([...cancelled, 'user: Second (waits)']);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { status: 401 } });
+    heal();
+    // The user has logged in elsewhere, and comes back.
+    globalThis.dispatchEvent(new Event('focus'));
+    answer('Second');
+    await pass(SECOND);
+    expect(shown()).toEqual([...cancelled, ...second]);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    await agrees();
+  });
+
+  test('its server is gone: how the run before it ended is no error while it is answered', async () => {
+    const { chat, line, shown, restart, script } = await midAnswer(follow);
+    await chat.send('Second');
+    line.next('POST', answers(401));
+    await expect(chat.send('Third')).rejects.toMatchObject({ kind: 'refused', status: 401 });
+    await restart(script);
+    await pass(5 * SECOND);
+    expect(shown()).toEqual([...cancelled, ...second]);
+    expect(chat.getSnapshot().status).toBe('running');
+    expect(chat.getSnapshot().error).toBeUndefined();
+  });
+
+  test('its server is gone, and the next one is out of reach for a while', async () => {
+    const { chat, answer, restart, script, shown, spoil, agrees } = await midAnswer(follow);
+    await chat.send('Second');
+    await restart(script);
+    const heal = spoil('POST', answers(502));
+    await pass(80 * SECOND);
+    expect(shown()).toEqual([...cancelled, 'user: Second (waits)']);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { status: 502 } });
+    heal();
+    answer('Second');
+    // One that follows the chat goes on by itself, as with its line.
+    if (follow) await pass(30 * SECOND);
+    else chat.reload();
+    await pass(SECOND);
+    expect(shown()).toEqual([...cancelled, ...second]);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    await agrees();
+  });
+
+  test('its server stops in the moment in which it comes', async () => {
+    const { chat, answer, line, restart, script, shown, agrees } = await midAnswer(follow);
+    line.next('POST', (request, server) => {
+      const taken = server(request);
+      restart(script);
+      return taken;
+    });
+    const sent = outcomeOf(chat.send('Second'));
+    answer('Second');
+    await pass(5 * SECOND);
+    expect(sent.outcome).toBe('done');
+    expect(shown()).toEqual([...cancelled, ...second]);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    await agrees();
+  });
+
+  test('its server is gone, the next one does not take it, and the user takes it back', async () => {
+    const { chat, restart, script, shown, spoil, posts } = await midAnswer(follow);
+    await chat.send('Second');
+    await restart(script);
+    const heal = spoil('POST', answers(401));
+    await pass(5 * SECOND);
+    await chat.stop();
+    heal();
+    const sent = posts('Second');
+    globalThis.dispatchEvent(new Event('focus'));
+    await pass(MINUTE);
+    expect(shown()).toEqual(cancelled);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    expect(posts('Second')).toBe(sent);
+  });
+
+  test('its server is gone, the next one does not take it, and the user writes on', async () => {
+    const { chat, answer, restart, script, shown, spoil, agrees } = await midAnswer(follow);
+    await chat.send('Second');
+    await restart(script);
+    const heal = spoil('POST', answers(401));
+    await pass(5 * SECOND);
+    heal();
+    chat.send('Third');
+    await settle();
+    expect(shown()).toEqual([...cancelled, ...second, 'user: Third (waits)']);
+    answer('Second');
+    answer('Third');
+    await pass(SECOND);
+    expect(shown()).toEqual([...cancelled, ...second, 'user: Third', 'assistant: re: Third']);
+    await agrees();
+  });
+
   test('the login expires before the next one: what waits stays', async () => {
     const { chat, line, shown, answer, agrees } = await midAnswer(follow);
     await chat.send('Second');
@@ -328,6 +473,21 @@ test('its answer cannot be read, and the line is back only when another run has 
   await agrees();
 });
 
+test('the line of the chat tells of a message while its answer is read: nothing more is asked', async () => {
+  const { chat, line, shown, answer } = await midAnswer(true);
+  answer('First');
+  await settle();
+  line.next('POST', silentAfter(0));
+  await chat.send('Second');
+  answer('Second');
+  await pass(SECOND);
+  const before = { asked: line.asked.length, snapshot: chat.getSnapshot() };
+  await pass(MINUTE);
+  expect(line.asked).toHaveLength(before.asked);
+  expect(chat.getSnapshot()).toBe(before.snapshot);
+  expect(shown()).toEqual([...first, ...second]);
+});
+
 test('a page that lost sight of the chat while it was sending looks for what came of it', async () => {
   const { chat, line, shown, answer, spoil } = await midAnswer(true);
   answer('First');
@@ -363,6 +523,145 @@ test('a message that is sent again and arrives stays there when the chat cannot 
   healAll();
   await pass(MINUTE);
   expect(shown()).toEqual([...cancelled, ...second]);
+});
+
+describe.each([true, false])('with follow: %s, on a page at rest', (follow) => {
+  /** What another page has begun meanwhile, and a server that stops ends. */
+  const third = ['user: Third', expect.stringMatching(/^assistant: .*\(cancelled\)$/)];
+
+  /** A page that shows an answer. */
+  const atRest = async () => {
+    const it = await midAnswer(follow);
+    it.answer('First');
+    await settle();
+    expect(it.chat.getSnapshot().status).toBe('ready');
+    return it;
+  };
+
+  test('a page answers in place of the server: the user has the message back', async () => {
+    const { chat, line, shown } = await atRest();
+    line.next('POST', answersPage);
+    await expect(chat.send('Second')).rejects.toMatchObject({ kind: 'refused' });
+    expect(shown()).toEqual(first);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { kind: 'refused' } });
+  });
+
+  test('the server does not take one of two messages: that is said while it answers the other', async () => {
+    const { chat, line, shown, answer } = await atRest();
+    line.next('POST', answers(413));
+    const refused = outcomeOf(chat.send('Too large'));
+    await chat.send('Second');
+    await settle();
+    expect(shown()).toEqual([...first, ...second]);
+    expect(refused).toMatchObject({ outcome: 'failed', error: { kind: 'refused', status: 413 } });
+    expect(chat.getSnapshot()).toMatchObject({ status: 'running', error: { status: 413 } });
+    answer('Second');
+    await pass(SECOND);
+    expect(chat.getSnapshot().status).toBe('ready');
+    expect(chat.getSnapshot().error).toBeUndefined();
+  });
+
+  test.each([500, 520])('a %i comes back for a message that the server has', async (status) => {
+    const { chat, line, shown, answer, agrees } = await atRest();
+    line.next('POST', answeredWith(status));
+    const sent = outcomeOf(chat.send('Second'));
+    await pass(2 * SECOND);
+    expect(sent.outcome).toBe('done');
+    answer('Second');
+    await pass(SECOND);
+    expect(shown()).toEqual([...first, ...second]);
+    expect(chat.getSnapshot().status).toBe('ready');
+    await agrees();
+  });
+
+  test('the server stops in the moment in which it is to wait for another run', async () => {
+    const { app, chat, history, line, shown, answer, restart, script } = await atRest();
+    line.next('POST', async (request, server) => {
+      // The page does not know of it.
+      await app.start(userMessage('Third'), { contextId: '42' });
+      const taken = server(request);
+      for (let tick = 0; tick < 40; tick += 1) await Promise.resolve();
+      restart(script);
+      return taken;
+    });
+    const sent = outcomeOf(chat.send('Second'));
+    answer('Second');
+    await pass(5 * SECOND);
+    expect(sent.outcome).toBe('done');
+    globalThis.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(shown()).toEqual([...first, ...third, ...second]);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    // The next server has given it another id. It was there once all the time.
+    const isIt = (line: string) => line === 'user: Second';
+    expect(history.map(({ messages }) => lines(messages).filter(isIt).length)).not.toContain(2);
+  });
+
+  test('it waits for another run, the page is closed, and then the server stops', async () => {
+    const { app, chat, shown, answer, restart, script, agrees } = await atRest();
+    // The page does not know of it.
+    await app.start(userMessage('Third'), { contextId: '42' });
+    const sent = outcomeOf(chat.send('Second'));
+    chat.close();
+    await settle();
+    expect(sent.outcome).toBe('done');
+    await restart(script);
+    await pass(MINUTE);
+    // Nobody else has it any more.
+    chat.reload();
+    answer('Second');
+    await pass(5 * SECOND);
+    expect(shown()).toEqual([...first, ...third, ...second]);
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready' });
+    await agrees();
+  });
+
+  test('a server that always fails is asked a few times, not for a minute', async () => {
+    const { chat, spoil, shown, posts } = await atRest();
+    spoil('POST', answers(500));
+    const sent = outcomeOf(chat.send('Second'));
+    await pass(5 * SECOND);
+    expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'refused', status: 500 } });
+    expect(posts('Second')).toBe(4);
+    expect(shown()).toEqual(first);
+  });
+});
+
+test('a page answers in place of the server: nothing is decided', async () => {
+  const { openPage, line, refunded } = await open([{ toolCalls: [refunds(5)] }, 'Paid.']);
+  const { chat, lines: shown } = openPage({ follow: true });
+  await settle();
+  await chat.send('Refund me');
+  await settle();
+  expect(shown()).toEqual(['user: Refund me', 'assistant: [awaiting-approval]']);
+  line.next('POST', answersPage);
+  const [toolCallId = ''] = callsIn(chat.getSnapshot().messages).map((call) => call.toolCallId);
+  await expect(chat.decide(toolCallId, true)).rejects.toMatchObject({ kind: 'refused' });
+  expect(shown()).toEqual(['user: Refund me', 'assistant: [awaiting-approval]']);
+  await chat.decide(toolCallId, true);
+  await pass(SECOND);
+  expect(shown()).toEqual(['user: Refund me', 'assistant: [done] Paid.']);
+  expect(refunded).toEqual([5]);
+});
+
+test('its line is with another server than the one that has the message', async () => {
+  const { script, answer } = answersOnCue();
+  const store = createInMemoryNetworkStore({ durable: true });
+  const here = await open(script, undefined, undefined, 'support', store);
+  const there = await open(script, undefined, undefined, 'support', store);
+  const { server } = here.line;
+  here.line.server = (request) =>
+    request.method === 'POST' ? there.line.server(request) : server(request);
+  const { chat } = here.openPage({ follow: true });
+  await settle();
+  const sent = outcomeOf(chat.send('First'));
+  await settle();
+  expect(sent.outcome).toBe('done');
+  answer('First');
+  await pass(20 * SECOND);
+  expect(inShort(chat.getSnapshot())).toEqual(first);
+  expect(chat.getSnapshot().status).toBe('ready');
+  expect(there.line.starts().length + here.line.starts().length).toBe(1);
 });
 
 test('something in between says that all is well: it has not arrived', async () => {
@@ -465,6 +764,19 @@ test('a page that is shown again while the server is away goes on by itself', as
   expect(chat.getSnapshot().status).toBe('ready');
 });
 
+test('a page that is hidden and shown again in one moment has its line soon', async () => {
+  const { chat, line, answer } = await midAnswer(true);
+  answer('First');
+  await settle();
+  for (const state of ['hidden', 'visible']) {
+    visibilityState = state;
+    globalThis.dispatchEvent(new Event('visibilitychange'));
+  }
+  await pass(30 * SECOND);
+  expect(line.count()).toBe(1);
+  expect(chat.getSnapshot().status).toBe('ready');
+});
+
 test('a look that gets no answer is not the last one when a message waits', async () => {
   const { chat, line, shown, answer } = await midAnswer(false);
   await chat.send('Second');
@@ -514,4 +826,90 @@ test('the error of a run goes when the next one begins', async () => {
   await untilStatus('ready');
   expect(history[0]?.status).toBe('running');
   expect(history.some(({ error }) => error)).toBe(false);
+});
+
+describe('a page that follows the chat, and has lost its line before a run was over', () => {
+  const asked = ['user: Refund me', 'assistant: [awaiting-approval]'];
+  const paid = ['user: Refund me', 'assistant: [done] Paid.'];
+
+  /** The run has asked something. That it is over is what the page does not know. */
+  const cutOff = async () => {
+    // How long it tries.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const server = await open([{ toolCalls: [refunds(5)] }, 'Paid.']);
+    const page = server.openPage({ follow: true });
+    const { chat, untilSays } = page;
+    await settle();
+    const isAsked = new Promise<void>((resolve) => {
+      const leave = chat.subscribe(() => {
+        if (page.lines()[1] !== asked[1]) return;
+        leave();
+        server.line.down();
+        resolve();
+      });
+    });
+    chat.send('Refund me');
+    await isAsked;
+    expect(chat.getSnapshot().status).toBe('running');
+    const [toolCallId = ''] = callsIn(chat.getSnapshot().messages).map((call) => call.toolCallId);
+    return { ...server, ...page, toolCallId, untilSays };
+  };
+
+  test('a decision that waited for that run is sent once the page gives up on it', async () => {
+    const { chat, line, lines: shown, toolCallId, refunded } = await cutOff();
+    const decided = outcomeOf(chat.decide(toolCallId, true));
+    await pass(MINUTE);
+    line.up();
+    await pass(30 * SECOND);
+    expect(decided.outcome).toBe('done');
+    expect(refunded).toEqual([5]);
+    expect(shown()).toEqual(paid);
+    expect(chat.getSnapshot().status).toBe('ready');
+    expect(line.count()).toBe(1);
+  });
+
+  test('it has its line again by itself, also when the decision was given back', async () => {
+    const { chat, line, lines: shown, toolCallId, app } = await cutOff();
+    const decided = outcomeOf(chat.decide(toolCallId, true));
+    await pass(2 * MINUTE);
+    expect(decided).toMatchObject({ outcome: 'failed', error: { kind: 'disconnected' } });
+    expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: decided.error });
+    expect(shown()).toEqual(asked);
+    line.up();
+    await app.start(
+      { name: 'chat.approval-decided', payload: { toolCallId, approved: true } },
+      { contextId: '42' },
+    );
+    await pass(MINUTE);
+    expect(shown()).toEqual(paid);
+    expect(chat.getSnapshot().status).toBe('ready');
+    expect(line.count()).toBe(1);
+  });
+
+  test('a decision that waited for that run is sent when the page is closed', async () => {
+    const { chat, line, toolCallId, refunded } = await cutOff();
+    const decided = outcomeOf(chat.decide(toolCallId, true));
+    line.up();
+    chat.close();
+    await settle();
+    expect(decided.outcome).toBe('done');
+    expect(refunded).toEqual([5]);
+  });
+});
+
+test('a message is refused after an outage: that stays said when the page has its line again', async () => {
+  const { script } = answersOnCue();
+  const { openPage, line } = await open(script);
+  const { chat } = openPage({ follow: true });
+  await settle();
+  line.down();
+  await pass(MINUTE);
+  expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: { kind: 'disconnected' } });
+  line.up();
+  line.next('POST', answers(400));
+  const sent = outcomeOf(chat.send('First'));
+  await settle();
+  expect(sent).toMatchObject({ outcome: 'failed', error: { kind: 'refused', status: 400 } });
+  expect(line.count()).toBe(1);
+  expect(chat.getSnapshot()).toEqual({ messages: [], status: 'failed', error: sent.error });
 });

@@ -12,6 +12,10 @@ describe('isSameJson', () => {
       { a: 1, b: [{ c: null, d: 'x' }] },
       { b: [{ d: 'x', c: null }], a: 1 },
     ],
+    // As JSON has it.
+    [{ a: 1, b: undefined }, { a: 1 }],
+    [{ a: 1 }, { b: undefined, a: 1 }],
+    [{ a: undefined }, { b: undefined }],
   ])('takes %j and %j for the same', (one, other) => {
     expect(isSameJson(one, other)).toBe(true);
   });
@@ -31,6 +35,11 @@ describe('isSameJson', () => {
     [{ a: 1 }, { a: 1, b: 2 }],
     [{ a: 1, b: 2 }, { a: 1 }],
     [{ a: null }, { b: null }],
+    [{ a: null }, { a: undefined }],
+    [
+      { a: 1, b: undefined },
+      { a: 1, b: 2 },
+    ],
     [{ toString: 1 }, { other: 1 }],
   ])('does not take %j and %j for the same', (one, other) => {
     expect(isSameJson(one, other)).toBe(false);

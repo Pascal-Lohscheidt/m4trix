@@ -236,6 +236,21 @@ describe('chatEndpoint, with messages that wait', () => {
     expect((await load()).messages).toHaveLength(2);
   });
 
+  test.each([
+    20, 40, 60, 80,
+  ])('does not say that it has one when the app stops as it comes (after %i ticks)', async (ticks) => {
+    const { app, ask, load } = await serveWithLine([]);
+    const asked = ask('POST', { run: 'Second' }, userMessage('Second'));
+    for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+    const stopped = app.stop();
+    const text = await (await asked).text();
+    await stopped;
+    // The place before it: nothing is stored of it.
+    expect(text).toMatch(/^id: 42\/Second\/~/m);
+    expect(text).toContain('"reason":"shutdown"');
+    expect(inShort((await load()).messages)).toEqual(['user: First', expect.any(String)]);
+  });
+
   test('shows messages only, and only where the endpoint has them', async () => {
     const { ask, load, waiting } = await serveWithLine(['Second']);
     expect(waiting).toHaveLength(1);
@@ -511,9 +526,9 @@ describe('createChat, with messages that wait', () => {
     expect(messages.filter(({ role }) => role === 'user')).toHaveLength(2);
   });
 
-  // Both servers have it by then. The first one answers it, and the page has its line to the other,
-  // which does not tell of runs that go on elsewhere yet (P4a.4). Once it does, this passes.
-  test.fails('and also when the page gets to another server, while the first one goes on', {
+  // Both servers have it by then. The first one answers it, and the page has its line to the other:
+  // that says that the message does not wait any more, and the page asks the chat.
+  test('and also when the page gets to another server, while the first one goes on', {
     timeout: 5_000,
   }, async () => {
     const { restart, script, answer, asked, history, shown, until, untilStatus, line } =
