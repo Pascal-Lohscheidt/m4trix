@@ -6,6 +6,7 @@ import { goingOnIn, isRunKnown, whereTo } from '../agent-network/plane-internals
 import { type ChildStartedPayload, RunLifecycleEvent } from '../agent-network/run-lifecycle.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { StoredEvent } from '../agent-network/stores/agent-network-store.js';
+import type { WhenBusy } from '../agent-network/when-busy.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
 import { CANCELLED_BODY } from '../io/adapters/cancel-request.js';
 import {
@@ -33,6 +34,7 @@ import {
   isOfRunItself,
   lineOf,
 } from './chat-stream.js';
+import { decisionsWait } from './decisions-wait.js';
 import { ChatEventName, RunEndName } from './event-names.js';
 import { ApprovalDecided, UserMessage } from './events.js';
 import { foldChatEvents } from './fold-chat-events.js';
@@ -57,7 +59,7 @@ export type ChatAuthResult =
 export type ChatEndpointOptions = Omit<
   SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>,
   // What starts a run is the chat's business, and layers are the app's.
-  'auth' | 'triggerEvents' | 'onRequest' | 'layers' | 'idempotencyKey'
+  'auth' | 'triggerEvents' | 'onRequest' | 'layers' | 'idempotencyKey' | 'whenBusy'
 > &
   Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
     /**
@@ -84,6 +86,12 @@ export type ChatEndpointOptions = Omit<
      * button in a mail, give `app.start` the same key.
      */
     idempotencyKey?: (event: Sent) => string | undefined;
+    /**
+     * What becomes of a message that comes while a run goes on in the chat (see `WhenBusy`). Default:
+     * as set up for the network, `'queue'` without that. With `'reject'` the request is answered with
+     * a 409. With `'interrupt'` only a `UserMessage` stops the run: an `ApprovalDecided` waits.
+     */
+    whenBusy?: WhenBusy;
     /**
      * The chat a request is about (the `contextId` of its runs), e.g. from the path. Default: `chat`
      * in the query. A request without one is refused with a 400.
@@ -174,6 +182,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const api = running.expose(
       registerSSEStream<TDeps>({
         ...stream,
+        whenBusy: decisionsWait(stream.whenBusy),
         triggerEvents: STARTS,
         idempotencyKey: (event: Sent) => idempotencyKey?.(event) ?? keyOfDecision(event),
         auth: ({ request }) => ({

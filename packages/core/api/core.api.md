@@ -624,9 +624,10 @@ export type ChatEndpoint = {
 export function chatEndpoint<TDeps extends LayerDef = never>(app: RunningNetwork<TDeps> | (() => RunningNetwork<TDeps> | Promise<RunningNetwork<TDeps>>), options?: ChatEndpointOptions): ChatEndpoint;
 
 // @public
-export type ChatEndpointOptions = Omit<SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>, 'auth' | 'triggerEvents' | 'onRequest' | 'layers' | 'idempotencyKey'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
+export type ChatEndpointOptions = Omit<SseProxyConsumerOptions<never, [typeof UserMessage, typeof ApprovalDecided]>, 'auth' | 'triggerEvents' | 'onRequest' | 'layers' | 'idempotencyKey' | 'whenBusy'> & Omit<FetchEndpointOptions, 'requestToContextId' | 'requestToRunId'> & {
     auth?: (request: Request, context: AuthContext<Sent>) => ChatAuthResult | Promise<ChatAuthResult>;
     idempotencyKey?: (event: Sent) => string | undefined;
+    whenBusy?: WhenBusy;
     chatId?: (request: Request) => string | null | undefined;
 };
 

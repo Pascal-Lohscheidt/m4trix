@@ -264,7 +264,7 @@ Until the agent takes the message, it has `isWaiting: true`, on every page of th
 
 - **What was said so far stays,** as [after a stop](#when-the-user-stops-a-turn), and the model reads it before the new message. The new turn begins when the old one is over: at once, or after a few seconds when an agent of yours needs that long to stop.
 - **A page that shows the old turn** goes on with the new one, and `chat.error` stays empty.
-- **Only a message should do that.** Two [decisions](#ask-before-a-tool-runs) often come one right after the other. If the second one stopped the first, the first could be lost.
+- **A [decision](#ask-before-a-tool-runs) stops nothing.** It waits until the turn is over, as with `'queue'`. So two that come one right after the other both count, and a click on an old question cuts off no answer.
 
 All about it is in [When the conversation is busy](../api-reference/running-network.md#when-the-conversation-is-busy).
 

@@ -9,9 +9,10 @@ import { Tool } from '../tool.js';
 import { type ChatEndpointOptions, chatEndpoint } from './chat-endpoint.js';
 import type { ChatMessage, ChatToolPart } from './chat-message.js';
 import { type Chat, type ChatStatus, createChat } from './create-chat.js';
-import { ApprovalDecided } from './events.js';
+import { ApprovalDecided, UserMessage } from './events.js';
 import { followRun } from './follow-run.js';
 import { approvalDecided, type ChatStartEvent, userMessage } from './page-events.js';
+import { callsIn } from './sending.js';
 import type { StoredChat } from './stored-chat.js';
 import { gate, refunds } from './support-chat.spec-helper.js';
 
@@ -88,10 +89,12 @@ async function shop(
 }
 
 const callOf = (messages: ReadonlyArray<ChatMessage>): ChatToolPart | undefined =>
-  messages
-    .flatMap(({ parts }) => [...parts])
-    .filter((part) => part.type === 'tool-call')
-    .at(0);
+  callsIn(messages).at(0);
+
+const textsIn = (messages: ReadonlyArray<ChatMessage>): string[] =>
+  messages.flatMap(({ parts }) =>
+    parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])),
+  );
 
 const wholeRun = [
   'chat.approval-decided',
@@ -199,6 +202,81 @@ describe('a second decision about the same call', () => {
     expect(first).toBeDefined();
     expect(again).toBe(first);
     expect(new Set([first, ...others]).size).toBe(3);
+  });
+});
+
+describe("with whenBusy: 'interrupt', a decision stops nothing", () => {
+  test('not the answer to what the user wrote instead', async () => {
+    const { opened, open: goOn } = gate();
+    const script = [{ toolCalls: [refunds(10)] }, { text: 'Fine.', waitFor: opened }];
+    const { ask, openTab, load, refunded } = await shop(script, { whenBusy: 'interrupt' });
+    const toolCallId = await ask();
+    // It still shows the question when the user writes in the other one.
+    const [late, tab] = [await openTab(), await openTab()];
+    await tab.chat.send('Never mind');
+    await vi.waitFor(() => expect(textsIn(tab.chat.getSnapshot().messages)).toContain('Fine.'));
+
+    await late.chat.decide(toolCallId, true);
+    goOn();
+    for (const { chat, untilIs } of [late, tab]) {
+      await untilIs('ready');
+      expect(chat.getSnapshot().messages).toEqual((await load()).messages);
+    }
+    expect((await load()).messages).toMatchObject([
+      { role: 'user' },
+      { status: 'interrupted', parts: [{ state: 'refused' }] },
+      { role: 'user' },
+      { status: 'done', parts: [{ text: 'Fine.' }] },
+    ]);
+    expect(refunded).toEqual([]);
+  });
+
+  test('not the one before it, about another call', async () => {
+    const calls = [refunds(10), refunds(20)];
+    const { ask, send, refunded, finish, load } = await shop([{ toolCalls: calls }, 'Done.'], {
+      whenBusy: 'interrupt',
+    });
+    await ask();
+    finish();
+    const asked = callsIn((await load()).messages);
+    const runs = asked.map(({ toolCallId }) => send(approvalDecided(toolCallId, true)));
+    await Promise.all(runs.map(({ done }) => done));
+    for (const { names } of runs) expect(names.at(-1)).toBe('m4trix:run.completed');
+    expect(refunded).toEqual([10, 20]);
+    expect(textsIn((await load()).messages)).toEqual(['Refund me', 'Done.']);
+  });
+
+  test('also when the network says so, and the decision does not come from the page', async () => {
+    const { opened, open: goOn } = gate();
+    const script = [
+      { toolCalls: [refunds(10)] },
+      { text: 'Fine.', waitFor: opened },
+      { text: 'Hello.', waitFor: new Promise<void>(() => {}) },
+      'As you like.',
+    ];
+    const agent = LoopAgent.of('support', {
+      model: scriptedModel(script),
+      tools: [
+        Tool.of({ name: 'refund', description: 'Gives money back' })
+          .needsApproval()
+          .define(() => 'refunded'),
+      ],
+    });
+    const app = await LoopAgent.network(agent, { whenBusy: 'interrupt' }).start();
+    apps.push(app);
+    const say = (text: string) => app.start(UserMessage.make({ text }), { contextId: '42' });
+    await (await say('Refund me')).outcome();
+    const answer = await say('Never mind');
+    const decision = ApprovalDecided.make({ toolCallId: 'r10', approved: true });
+    const late = await app.start(decision, { contextId: '42' });
+    goOn();
+    expect(await answer.outcome()).toMatchObject({ status: 'completed' });
+    expect(await late.outcome()).toMatchObject({ status: 'completed' });
+
+    // A message does.
+    const [next, last] = [await say('Hi'), await say('Or not')];
+    expect(await next.outcome()).toMatchObject({ payload: { reason: 'interrupted' } });
+    await last.outcome();
   });
 });
 

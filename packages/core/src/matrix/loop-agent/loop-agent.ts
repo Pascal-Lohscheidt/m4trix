@@ -8,6 +8,7 @@ import {
 import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
 import { ModelConversation, taskConversation } from '../chat/conversation.js';
+import { decisionsWait } from '../chat/decisions-wait.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';
 import {
   ApprovalDecided,
@@ -94,7 +95,8 @@ export const LoopAgent = {
   /**
    * A network with this agent on its main channel, for a chat that needs nothing else. A run is a
    * turn: it ends with an `AssistantMessage` or an `ApprovalRequested`, never at the usual limit of
-   * events per run (`maxSteps` is there for that). For more agents, register it in an
+   * events per run (`maxSteps` is there for that). With `whenBusy: 'interrupt'` only a `UserMessage`
+   * stops a turn: an `ApprovalDecided` waits for its end. For more agents, register it in an
    * `AgentNetwork.setup` of your own, with `endsOn` for both events.
    */
   network<TDeps extends AnyLayer = never>(
@@ -108,7 +110,11 @@ export const LoopAgent = {
         endsOn(AssistantMessage);
         endsOn(ApprovalRequested);
       },
-      { maxEvents: Number.POSITIVE_INFINITY, ...options },
+      {
+        maxEvents: Number.POSITIVE_INFINITY,
+        ...options,
+        whenBusy: decisionsWait(options.whenBusy),
+      },
     );
   },
 };
