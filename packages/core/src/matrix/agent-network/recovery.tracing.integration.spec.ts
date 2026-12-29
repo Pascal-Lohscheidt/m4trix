@@ -187,8 +187,11 @@ describe('what a tracer is told of a run whose process is gone', () => {
   });
 
   describe('that nobody carries on', () => {
-    /** A server is gone while the runs of a boss go on: `top`, `part` in it, and a detached one. */
-    const orphans = async (setup: ProcessOptions = {}) => {
+    /**
+     * A server is gone while the runs of a boss go on: `top`, `part` in it, and a detached one. When
+     * it was stopped, it has said that they go on elsewhere.
+     */
+    const orphans = async (setup: ProcessOptions = {}, isStopped = false) => {
       const servers = deployment();
       const first = recorder();
       const one = await servers.start(
@@ -198,9 +201,10 @@ describe('what a tracer is told of a run whose process is gone', () => {
       const principal = { id: 'ada' };
       await one.app.start(Go.make({}), { contextId, runId: 'top', principal });
       await soon(vi.waitFor(() => expect(first.started.size).toBe(3)));
-      one.kill();
+      if (isStopped) await soon(one.app.stop());
+      else one.kill();
       const next = recorder();
-      return { servers, next, principal, networkTracer: next.networkTracer };
+      return { servers, first, next, principal, networkTracer: next.networkTracer };
     };
     const begunBy = { runId: 'top', agentId: 'boss' };
     const asBefore = {
@@ -217,6 +221,21 @@ describe('what a tracer is told of a run whose process is gone', () => {
 
     it('says that they have failed, in their place in the trace', async () => {
       const { servers, next, networkTracer } = await orphans();
+      await servers.start(
+        team(() => {}),
+        { networkTracer, start: { recovery: { principal: () => undefined } } },
+      );
+      await soon(vi.waitFor(() => expect(next.ended).toHaveLength(3)));
+      expect(Object.fromEntries(next.started)).toEqual(asBefore);
+      expect(next.unknown).toEqual([]);
+      expect(next.ended.sort()).toEqual(['own error', 'part error', 'top error']);
+      await soon(vi.waitFor(() => expect(next.flushedAfter).toBe(3)));
+    });
+
+    it('says so of those that a server has handed over', async () => {
+      const { servers, first, next, networkTracer } = await orphans({}, true);
+      const elsewhere = ['own', 'part', 'top'].map((runId) => `${runId} cancelled elsewhere`);
+      expect(first.ended.sort()).toEqual(elsewhere);
       await servers.start(
         team(() => {}),
         { networkTracer, start: { recovery: { principal: () => undefined } } },
