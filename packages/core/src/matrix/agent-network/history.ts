@@ -181,6 +181,19 @@ export const readRunBeside = async (
   run: Parameters<ReadRun>[0],
 ): Promise<readonly StoredEvent[]> => readers.get(history)?.(run) ?? [];
 
+/**
+ * Throws for a page that does not say where it ends: who goes on from there would begin again with
+ * the first event, and a fold would count each of them twice.
+ */
+export function assertPage(page: EventPage): EventPage {
+  if (page.events.length > 0 && page.after === undefined) {
+    throw new Error(
+      'readContext: the store returned a page with events and no `after` (in 0.18 that was `cursor`)',
+    );
+  }
+  return page;
+}
+
 /** The history of `scope`, read from `store`. Each read waits for `beforeRead` first. */
 export function createEventHistory(
   store: AgentNetworkStore,
@@ -198,20 +211,18 @@ export function createEventHistory(
       // No name matches an empty list; stores never see one.
       if (options?.names?.length === 0) return { events: [] };
       await beforeRead?.();
-      return store.readContext(key, options);
+      return assertPage(await store.readContext(key, options));
     },
     latest: async (events: unknown) => {
       const names = latestNames(events);
       if (names.length === 0) return undefined;
       await beforeRead?.();
       if (store.readLatest) return store.readLatest(key, names);
-      const { events: newest, after } = await store.readContext(key, { names, limit: 1 });
+      const { events: newest, after } = assertPage(
+        await store.readContext(key, { names, limit: 1 }),
+      );
       const [event] = newest;
-      if (event === undefined) return undefined;
-      if (after === undefined) {
-        throw new Error('history.latest: the store returned a page with events and no `after`');
-      }
-      return { event, after };
+      return event && { event, after: after as string };
     },
   };
   readers.set(history, ({ contextId, runId }) => store.readRun({ ...key, contextId }, runId));

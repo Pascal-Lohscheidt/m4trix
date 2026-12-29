@@ -198,18 +198,17 @@ describe('createEventHistory', () => {
       }
     });
 
-    it('fails when the fallback page has no `after` (the store breaks the contract)', async () => {
+    it('fails when a page has events and no `after` (the store breaks the contract)', async () => {
       const store: AgentNetworkStore = {
         append: async () => {},
         readRun: async () => [],
         readContext: async () => ({ events: [event('checkpoint')] }),
       };
 
-      const error = await rejectionOf(() =>
-        createEventHistory(store, scope).latest(['checkpoint']),
-      );
-
-      expect(error.message).toMatch(/history\.latest: .*no `after`/);
+      const history = createEventHistory(store, scope);
+      for (const read of [() => history.latest(['checkpoint']), () => history.context()]) {
+        expect((await rejectionOf(read)).message).toMatch(/readContext: .*no `after`/);
+      }
     });
 
     it('an empty names list is undefined, without reading the store', async () => {

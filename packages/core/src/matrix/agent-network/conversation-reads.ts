@@ -7,7 +7,7 @@ import {
   parseSseEventId,
   sseEventId,
 } from './event-position.js';
-import { storeKeyOf } from './history.js';
+import { assertPage, storeKeyOf } from './history.js';
 import { isTransientEvent } from './plane-internals.js';
 import { PositionNotFoundError } from './run-errors.js';
 import { isRunEndEnvelope } from './run-lifecycle.js';
@@ -59,20 +59,13 @@ type LiveLog = ConversationLog & {
 };
 
 /** Reads a page of the conversation. */
-async function readPage(
+const readPage = async (
   { store, conversation, signal }: ConversationLog,
   options: ReadContextOptions,
-): Promise<EventPage> {
-  const page = await persistently(
-    () => store.readContext(storeKeyOf(conversation), options),
-    signal,
+): Promise<EventPage> =>
+  assertPage(
+    await persistently(() => store.readContext(storeKeyOf(conversation), options), signal),
   );
-  if (page.events.length > 0 && page.after === undefined) {
-    // Going on from there would begin again with the first event.
-    throw new Error('The store returned a page with events and no `after`');
-  }
-  return page;
-}
 
 /** Reads what one run has in the conversation. */
 export const readRun = ({ store, conversation, signal }: ConversationLog, runId: string) =>
