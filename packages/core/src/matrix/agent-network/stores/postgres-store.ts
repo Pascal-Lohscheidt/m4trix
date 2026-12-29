@@ -8,6 +8,7 @@ import type {
   ReadContextOptions,
   StoredEvent,
 } from './agent-network-store.js';
+import { askPatiently } from './database-away.js';
 import {
   DEFAULT_POSTGRES_SCHEMA,
   postgresSetupStatement,
@@ -140,6 +141,8 @@ const recordOf = (row: RecordRow): RunRecord => {
  * - Every statement stands on its own; nothing expects two of them on one connection. Any pool
  *   works, also one that is shared with the rest of the application or that sits behind a
  *   transaction-mode pooler.
+ * - While the database is away (a restart, a failover, a lost connection), a statement is tried again
+ *   for up to 8 seconds. No statement does anything twice.
  * - It relies on `READ COMMITTED`, the default isolation level of Postgres. With a stricter default
  *   nothing gets lost, but statements that meet fail with a serialization error.
  */
@@ -165,7 +168,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
   const rows = async <R>(text: string, ...params: ReadonlyArray<string | number | undefined>) => {
     const values = params.map((param) => (param === undefined ? null : String(param)));
     try {
-      const result = await query(text, values);
+      const result = await askPatiently(() => query(text, values));
       return (result.rows as readonly Row[]).map((row) => JSON.parse(row.r) as R);
     } catch (error) {
       throw explained(error);
@@ -925,7 +928,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     },
 
     setup: async () => {
-      await query(postgresSetupStatement(schema), []);
+      await askPatiently(() => query(postgresSetupStatement(schema), []));
     },
 
     purge: async ({ olderThan }) => {
