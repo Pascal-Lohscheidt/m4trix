@@ -8,6 +8,7 @@ import {
 } from './run-lifecycle.js';
 import { type EventRequest, type ReplyNote, replyNoteOf, requestOf } from './run-messages.js';
 import { type EarlierNotes, invocationKey, readNotes } from './run-notes.js';
+import { laterSpent, type Spent } from './spent.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import type { RunMessage } from './stores/run-ledger.js';
 import type { EarlierTold } from './told.js';
@@ -35,8 +36,13 @@ export type EarlierWork = {
   readonly toldTo: (agentId: string, eventId: string) => EarlierTold | undefined;
   /** The agents that had something to do with it. */
   readonly agentIds: ReadonlySet<string>;
-  /** What its own agents and tools have reported, as far as they were done. */
+  /**
+   * What its own agents and tools have reported, as far as they were done, or the run was handed over
+   * while they were at work.
+   */
   readonly usage: RunUsage | undefined;
+  /** What is noted of what the agent has reported while it handled the event. */
+  readonly spentOn: (agentId: string, eventId: string) => Spent | undefined;
   /** How many events count against `maxEvents`. */
   readonly durableEvents: number;
   /** See `RunRecord.isForReports`. */
@@ -59,12 +65,20 @@ export function readEarlierWork(run: {
   const notes = readNotes(run.notes);
   const handled = new Set<string>();
   const agentIds = new Set<string>();
-  let usage: RunUsage | undefined;
-  for (const { agentId, eventId, took = [], usage: spent } of notes.handled) {
+  /** By `invocationKey`: each note has all that was reported until then, so the last one counts. */
+  const spent = new Map<string, Spent>();
+  const addSpent = (it: Spent): void => {
+    const key = invocationKey(it.agentId, it.eventId);
+    spent.set(key, laterSpent(spent.get(key), it));
+  };
+  notes.spent.forEach(addSpent);
+  for (const { agentId, eventId, took = [], usage } of notes.handled) {
     agentIds.add(agentId);
     for (const id of [eventId, ...took]) handled.add(invocationKey(agentId, id));
-    if (spent) usage = mergeUsage(usage, spent);
+    if (usage) addSpent({ agentId, eventId, usage });
   }
+  let usage: RunUsage | undefined;
+  for (const { usage: own } of spent.values()) usage = mergeUsage(usage, own);
   const told = new Map(
     [...notes.told].map(([key, notes]): [string, EarlierTold] => [key, { notes, held: new Map() }]),
   );
@@ -95,6 +109,7 @@ export function readEarlierWork(run: {
     promised,
     isHandled: (agentId, eventId) => handled.has(invocationKey(agentId, eventId)),
     attemptAt: (eventId) => epoch - (storedIn.get(eventId) ?? epoch) + 1,
+    spentOn: (agentId, eventId) => spent.get(invocationKey(agentId, eventId)),
     toldTo: (agentId, eventId) => told.get(invocationKey(agentId, eventId)),
     agentIds,
     usage,

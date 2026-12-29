@@ -246,9 +246,15 @@ const agentsOf = (process: string, deeds: Deeds) => {
         await sleep(step.pause);
         emit(Did.make({ id: step.id, value: await outcomeOfStep(step), isHeard }));
       };
+      /** Asks a model. Its answer is kept, and is paid for once. */
+      const think = async (key: string): Promise<void> => {
+        const usage = await once(key, () => ({ inputTokens: plan.usage }));
+        context.reportUsage(usage);
+      };
+      if (plan.usage % 2 === 1) await think('plan');
       if (plan.isParallel) await Promise.all(plan.steps.map(take));
       else for (const step of plan.steps) await take(step);
-      context.reportUsage({ inputTokens: plan.usage });
+      await think('answer');
       if (plan.end === 'throw') throw new Error(`${plan.id} fails`);
       if (plan.end === 'complete') context.complete();
       if (plan.end === 'answer') emit(Grown.make({ id: plan.id, by: by() }));

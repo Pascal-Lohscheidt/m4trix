@@ -1601,6 +1601,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           leaveToOthers(run, {
             returned: invocationsOver,
             enqueue,
+            noteSpent: internals.notes.spent(run),
             timeout: SETTLE_TIMEOUT,
           }).pipe(
             Effect.andThen(childrenSettled),
@@ -2032,8 +2033,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         failRun: (meta, error) => endRun(meta, storeErrorOutcome(error)),
         logger,
       }),
-      reportUsage: (run, meta, report, { agentId, source, tracer, scope }) => {
+      reportUsage: (run, meta, report, { agentId, source, tracer, scope, isCounted }) => {
         const usage = sanitizeUsageReport(report, logger);
+        if (isCounted(usage)) return undefined;
         run.ownUsage = addUsage(run.ownUsage, usage);
         /** The run, and those it was begun in. */
         const tree: RunInTree[] = [{ meta, run }];

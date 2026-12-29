@@ -37,12 +37,13 @@ describe('storedIn', () => {
     expect(storedIn(log, [], 'start')).toBe(4);
   });
 
-  it('counts their notes, and not those of who carried the run on', () => {
+  it('counts their notes, and not those of who carried the run on, or of what they used', () => {
     const run = runAt(2, 1);
     const notes = [
       { id: '["handled","digger","e1"]', value: {} },
       { id: 'of a later version', value: {} },
       ...[readNote(run), carriedNote(run, had(1)), lastedNote(run)],
+      { id: '["spent",1]', value: { by: [] } },
     ];
     expect(storedIn([], notes, 'start')).toBe(2);
   });

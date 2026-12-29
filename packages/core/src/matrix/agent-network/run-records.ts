@@ -17,6 +17,7 @@ import type {
 } from './run-errors.js';
 import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lifecycle.js';
 import type { RunPlace } from './run-places.js';
+import type { Spending } from './spent.js';
 import type { Steerer } from './steering.js';
 
 /**
@@ -95,6 +96,8 @@ export type RunRecord = {
   usage: RunUsage | undefined;
   /** Of that, what its own agents and tools reported. */
   ownUsage: RunUsage | undefined;
+  /** By `invocationKey`: what its agents have reported, as far as no note says that (see `Spent`). */
+  readonly spent: Map<string, Spending>;
   /** The conversation the run is in, as its first event says; `undefined` until then. */
   contextId: string | undefined;
   /**
@@ -315,6 +318,7 @@ const newRunRecord = (runId: string, limits: ResolvedRunLimits): RunRecord => ({
   limits,
   maxDuration: undefined,
   durableEvents: 0,
+  spent: new Map(),
   transientEvents: 0,
   startedAt: undefined,
   usage: undefined,

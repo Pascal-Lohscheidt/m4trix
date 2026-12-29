@@ -7,6 +7,7 @@ import type { Envelope, RunMeta } from './envelope.js';
 import { isNotable, untilNoted } from './handover.js';
 import { NetworkStoreError, serializeError } from './run-lifecycle.js';
 import type { RunRecord } from './run-records.js';
+import type { Spent } from './spent.js';
 import { isFencedError, type RunLedger } from './stores/run-ledger.js';
 import type { ToldNote } from './told.js';
 
@@ -25,7 +26,7 @@ import type { ToldNote } from './told.js';
  * - Right after it: nothing is lost.
  */
 export type HandledNote = {
-  /** What it reported with `reportUsage`, its tools included. */
+  /** What it reported with `reportUsage`, its tools included, also in earlier processes (see `Spent`). */
   readonly usage?: RunUsage;
   /** It failed, and the run went on: with an `m4trix:agent.error`, which comes after this. */
   readonly error?: { readonly name: string; readonly message: string };
@@ -97,6 +98,18 @@ export type CalledNote =
   | { readonly state: 'begun' }
   | { readonly state: 'over'; readonly result: unknown };
 
+/**
+ * What agents had reported with `reportUsage` when their run was handed over, as far as no other note
+ * says that: one note of each process, as the last thing that it does in the run.
+ *
+ * - The process dies before it: what these agents had reported is not counted. The same goes for a
+ *   process that dies at any other time.
+ * - Right after it: nothing is lost.
+ */
+export const SPENT = 'spent';
+const spentId = (epoch: number): string => JSON.stringify([SPENT, epoch]);
+type SpentNote = { readonly by: readonly Spent[] };
+
 /** What an earlier process has noted of a run. */
 export type EarlierNotes = {
   readonly handled: ReadonlyArray<
@@ -108,6 +121,8 @@ export type EarlierNotes = {
   readonly once: ReadonlyMap<string, OnceNote>;
   /** What the logic of agents was told, by `invocationKey`. */
   readonly told: ReadonlyMap<string, readonly ToldNote[]>;
+  /** What agents had reported each time that the run was handed over. */
+  readonly spent: readonly Spent[];
   /** The notes of the call of a tool, in their order, whichever event the agent had handled. */
   readonly called: (agentId: string, toolCallId: string) => readonly CalledNote[];
 };
@@ -120,10 +135,12 @@ export function readNotes(
   const begun: Array<EarlierNotes['begun'][number]> = [];
   const once = new Map<string, OnceNote>();
   const told = new Map<string, ToldNote[]>();
+  const spent: Spent[] = [];
   const called = new Map<string, CalledNote[]>();
   const callKey = (...call: [agentId: string, toolCallId: string]) => JSON.stringify(call);
   for (const { id, value } of notes) {
     const [kind, agentId, eventId, step, n] = partsOf(id);
+    if (kind === SPENT) spent.push(...(value as SpentNote).by);
     if (agentId === undefined || eventId === undefined) continue;
     if (kind === HANDLED) handled.push({ ...(value as HandledNote), agentId, eventId });
     if (kind === BEGUN) begun.push({ agentId, eventId });
@@ -139,7 +156,10 @@ export function readNotes(
       called.set(callKey(agentId, step), own);
     }
   }
-  return { handled, begun, once, told, called: (...call) => called.get(callKey(...call)) ?? [] };
+  return {
+    ...{ handled, begun, once, told, spent },
+    called: (...call) => called.get(callKey(...call)) ?? [],
+  };
 }
 
 /** What an id is made of; nothing for one that no version of this file has made. */
@@ -215,6 +235,11 @@ export type RunNotes = {
     n: number,
     note: CalledNote,
   ) => Effect.Effect<void>;
+  /**
+   * Notes what the agents of a run that is handed over have used and nothing else says. Writes nothing
+   * when that is so. When it cannot be stored, that is logged.
+   */
+  readonly spent: (run: RunRecord) => Effect.Effect<void>;
 };
 
 export function createRunNotes(options: {
@@ -251,25 +276,32 @@ export function createRunNotes(options: {
     });
 
   const handled: RunNotes['handled'] = (run, handling, result) =>
-    write(run, handledId(handling), handledNote(result)).pipe(
-      Effect.catch((error) =>
-        Effect.suspend(() => {
-          if (run.outcome) return Effect.void;
-          const { agentId, trigger } = handling;
-          const { runId, contextId } = trigger.meta;
-          if (isFencedError(error)) return leaveRun({ runId, contextId }, run);
-          if (warned.has(run)) return Effect.void;
-          warned.add(run);
-          logger.error(
-            `[m4trix] could not note that agent "${agentId}" has handled "${trigger.name}" in run ` +
-              `${runId}. If this process dies before the run is over, the agent handles it again:`,
-            error,
-          );
-          return Effect.void;
-        }),
-      ),
-      Effect.asVoid,
-    );
+    Effect.suspend(() => {
+      const { agentId, trigger } = handling;
+      const key = invocationKey(agentId, trigger.meta.eventId as string);
+      const spending = run.spent.get(key);
+      // The note says it.
+      run.spent.delete(key);
+      return write(run, handledId(handling), handledNote(result)).pipe(
+        Effect.catch((error) =>
+          Effect.suspend(() => {
+            if (spending) run.spent.set(key, spending);
+            if (run.outcome) return Effect.void;
+            const { runId, contextId } = trigger.meta;
+            if (isFencedError(error)) return leaveRun({ runId, contextId }, run);
+            if (warned.has(run)) return Effect.void;
+            warned.add(run);
+            logger.error(
+              `[m4trix] could not note that agent "${agentId}" has handled "${trigger.name}" in run ` +
+                `${runId}. If this process dies before the run is over, the agent handles it again:`,
+              error,
+            );
+            return Effect.void;
+          }),
+        ),
+        Effect.asVoid,
+      );
+    });
 
   /** The same for a note without which the run must not go on. `what`: for the error. */
   const writeOrFail = <A>(
@@ -305,10 +337,31 @@ export function createRunNotes(options: {
     return Effect.asVoid(writeOrFail(run, handling, toldId(handling, n), note, what));
   };
 
+  const spent: RunNotes['spent'] = (run) =>
+    Effect.suspend(() => {
+      const by = [...run.spent.values()].flatMap((it) => it.spent() ?? []);
+      const ref = run.place?.ref();
+      if (by.length === 0 || !ref) return Effect.void;
+      return write(run, spentId(ref.epoch), { by } satisfies SpentNote).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            if (isFencedError(error)) return;
+            logger.error(
+              `[m4trix] could not note what the agents at work in run ${ref.runId} have used. The run ` +
+                'goes on in another process, and that is missing in its `usage` and its budgets there:',
+              error,
+            );
+          }),
+        ),
+        Effect.asVoid,
+      );
+    });
+
   return {
     begun,
     once,
     told,
+    spent,
     called: (run, handling, toolCallId, n, note) => {
       const what = `a note about a call of a tool of agent "${handling.agentId}"`;
       return Effect.asVoid(

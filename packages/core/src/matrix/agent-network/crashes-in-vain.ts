@@ -1,6 +1,6 @@
 import { isReport } from './child-ended.js';
 import { RunLifecycleEvent } from './run-lifecycle.js';
-import { partsOf } from './run-notes.js';
+import { partsOf, SPENT } from './run-notes.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import type { RunRecord } from './stores/run-ledger.js';
 
@@ -47,7 +47,9 @@ export const carriedNote = (run: RunRecord, had: Progress): Note => ({
 });
 export const lastedNote = (run: RunRecord): Note => ({ id: idOf(LASTED, run), value: {} });
 
-const isOwn = (id: string): boolean => [READ, CARRIED, LASTED].includes(partsOf(id)[0] as string);
+/** Whether the note says nothing of what was done: agents that only ask a model get no further. */
+const isNoProgress = (id: string): boolean =>
+  [READ, CARRIED, LASTED, SPENT].includes(partsOf(id)[0] as string);
 
 /** What its agents have stored in one run: neither what it began with, nor what came from outside. */
 export const storedIn = (
@@ -59,7 +61,7 @@ export const storedIn = (
     const { name, meta } = event;
     if (meta.eventId === startId || isReport(event)) return false;
     return meta.agent !== undefined || SAID_OF_THEM.has(name);
-  }).length + notes.filter(({ id }) => !isOwn(id)).length;
+  }).length + notes.filter(({ id }) => !isNoProgress(id)).length;
 
 const SAID_OF_THEM: ReadonlySet<string> = new Set([
   RunLifecycleEvent.agentError,

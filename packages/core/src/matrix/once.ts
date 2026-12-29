@@ -71,8 +71,8 @@ export function createOnce(of: {
   readonly agentId: string | undefined;
   /** The event that the agent handles. */
   readonly eventId: string;
-  /** What a process before this one has stored for the step with that id. */
-  readonly find?: (id: string) => OnceNote | undefined;
+  /** What a process before this one has stored for a step of the call of a tool, or of the agent. */
+  readonly find?: (id: string, toolCallId: string | undefined) => OnceNote | undefined;
   /**
    * Resolves once a function may run, for the call of a tool or the agent itself. When it must not, it
    * rejects, or never settles.
@@ -109,7 +109,7 @@ export function createOnce(of: {
               if (Result.isFailure(json)) throw new Error(notPlain(key, json.failure));
               return keep(id, { key, value: json.success });
             };
-            const known = find?.(id);
+            const known = find?.(id, tool?.toolCallId);
             const step = steps.get(id) ?? (known ? Promise.resolve(known) : takeStep());
             steps.set(id, step);
             try {

@@ -131,7 +131,7 @@ What is more specific wins:
 <Snippet file="guides/errors/limits.ts" region="limits" title="network.ts" />
 
 - **The call that goes over a budget has been made,** and is paid for. If it brought the answer the run ends with, the answer counts. Otherwise the run fails: no agent begins in it any more, and a loop agent runs none of the tools that the model asked for. In an agent of your own, emit the answer right after `reportUsage`, before you wait for anything else.
-- **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. Use it for billing or for a display. It includes the runs begun in this one, so leave those out when you add up several: they have a `meta.parentRunId`.
+- **`usage`** is in the payload of the event that ends the run: totals, and `byModel`. Use it for billing or for a display. It includes the runs begun in this one, so leave those out when you add up several: they have a `meta.parentRunId`. After a [crash](crash-recovery.md#what-happens-after-a-crash) it lacks what the agents had used that were at work then.
 - **A tool loop between two agents** takes two steps of depth per call, so `maxDepth: 100` is 50 calls. The loop agent has its own `maxSteps`.
 
 ## Cancellation

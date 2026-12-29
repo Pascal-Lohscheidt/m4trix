@@ -1,5 +1,5 @@
 import { Deferred, Effect } from 'effect';
-import type * as Duration from 'effect/Duration';
+import * as Duration from 'effect/Duration';
 import { lastWordsPublished } from './last-words.js';
 import { NetworkStoppedError } from './run-errors.js';
 import type { RunRecord } from './run-records.js';
@@ -14,12 +14,15 @@ import type { RunElsewhere } from './runs-elsewhere.js';
  *    is taken, and no step of `ctx.once` begins: it would not have the time that it needs.
  * 2. What they emitted before is stored, with the notes of what they are done with. A step that has
  *    begun comes to its end and is noted, and so does a tool that needs no more (see
- *    `kept-calls.ts`).
+ *    `kept-calls.ts`). What agents have reported of their usage that are still at work is noted last.
  * 3. Then the run `isLost`: over here, without a word of it. The ledger still has it as one of this
  *    process, until that gives up all of them (`Ownership.stop`).
  *
  * What is not noted by then the other process does again.
  */
+
+/** How long the store has at most to note what the agents of a run have used. */
+const SPENT_TIMEOUT = Duration.seconds(1);
 
 /** The signals of its agents abort with this. `undefined` for a run that does not go on elsewhere. */
 export const reasonToLeave = ({ isHandedOver, runId }: RunRecord): Error | undefined =>
@@ -69,10 +72,13 @@ export const leaveRun = (
   {
     returned,
     enqueue,
+    noteSpent,
     timeout,
   }: {
     readonly returned: Effect.Effect<unknown>;
     readonly enqueue: (effect: Effect.Effect<void>) => boolean;
+    /** Notes what its agents have used and have not noted themselves. */
+    readonly noteSpent: Effect.Effect<void>;
     readonly timeout: Duration.Input;
   },
 ): Effect.Effect<void> =>
@@ -81,6 +87,8 @@ export const leaveRun = (
     Effect.andThen(allNoted(run)),
     Effect.andThen(Effect.promise(() => run.writes)),
     Effect.timeoutOption(timeout),
+    // Last, as they may report until then. Also for an agent that does not heed its `signal`.
+    Effect.andThen(Effect.timeoutOption(noteSpent, SPENT_TIMEOUT)),
     Effect.andThen(
       Effect.sync(() => {
         run.isCut = true;

@@ -308,7 +308,8 @@ This is what becomes of the rest of the turn:
 - **[Code that calls tools](tool-sources.md#code-that-calls-tools)** runs again from its start. It does not when one of its tools has `.rerun(false)`.
 - **A turn that waits for a decision** is over, so there is nothing to take over. Any server can take the decision.
 - **[Guardrails](#guardrails-and-logs)** are asked again about what is done again, but not about what is stored. `afterTool` is not asked about a call of which nobody knows the result.
-- **`usage` and [budgets](error-handling-observability.md#run-limits-usage-and-budgets)** begin again at zero, and so does the count of `retry`. `maxSteps` goes on.
+- **`usage` and [budgets](error-handling-observability.md#run-limits-usage-and-budgets)** lack what this turn had used until the crash. When you stop the server with `app.stop()`, it counts.
+- **`maxSteps`** goes on, and the count of `retry` begins again.
 
 ### What the page shows meanwhile
 

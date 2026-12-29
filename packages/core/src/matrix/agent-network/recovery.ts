@@ -302,12 +302,8 @@ export function createRecovery(own: {
     principalId: string | undefined,
   ): Promise<Map<string, StoredRun>> => {
     const detached = new Map<string, StoredRun>();
-    const wanted = startedIn(work.log).filter(
-      ({ meta, payload }) =>
-        payload.detached === true && !work.isHandled(payload.agent, meta.causationId as string),
-    );
     await Promise.all(
-      wanted.map(async ({ payload: { runId, contextId } }) => {
+      detachedIn(work, { by: 'those at work' }).map(async ({ payload: { runId, contextId } }) => {
         const key = storeKeyOf({ contextId, ...(principalId !== undefined && { principalId }) });
         const record = await ledger.get(key, runId);
         if (record) detached.set(runId, { record, log: await store.readRun(key, runId) });
@@ -348,7 +344,9 @@ export function createRecovery(own: {
   const carryOn = (tree: readonly Found[]): void => {
     const totals = totalsOf(
       tree,
-      (found) => childrenOf(found, tree).filter(({ start }) => start).length,
+      (found) =>
+        childrenOf(found, tree).filter(({ start }) => start).length +
+        detachedIn(found.work, { by: 'those done' }).length,
     );
     const taken = new Map<
       string,
@@ -950,6 +948,17 @@ const startedIn = (log: readonly StoredEvent[]): ChildStartedEnvelope[] =>
 /** Of those that are a part of it. */
 const childrenIn = (log: readonly StoredEvent[]): ChildStartedEnvelope[] =>
   startedIn(log).filter(({ payload }) => payload.detached !== true);
+
+/** The detached runs that agents have begun in it: agents that are done, or are to begin them again. */
+const detachedIn = (
+  { log, isHandled }: EarlierWork,
+  { by }: { readonly by: 'those done' | 'those at work' },
+): ChildStartedEnvelope[] =>
+  startedIn(log).filter(
+    ({ meta, payload }) =>
+      payload.detached === true &&
+      isHandled(payload.agent, meta.causationId as string) === (by === 'those done'),
+  );
 
 /** How a run ended, when the one it was begun in says so already. */
 function endedAs({ work }: Found, runId: string): RunOutcome | undefined {

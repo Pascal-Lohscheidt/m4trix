@@ -132,6 +132,13 @@ export function mergeUsage(runUsage: RunUsage | undefined, more: RunUsage): RunU
   return next;
 }
 
+/** Which one of two sums over the same reports has more of them: `one` when both have the same. */
+export function latestUsage(one: RunUsage, other: RunUsage): RunUsage {
+  const sumOf = (usage: RunUsage): number =>
+    numericFields.reduce((sum, field) => sum + usage[field], 0);
+  return sumOf(other) > sumOf(one) ? other : one;
+}
+
 /** A copy of `usage` that later reports do not change. */
 export function snapshotUsage(usage: RunUsage): RunUsage {
   const byModel: Record<string, UsageTotals> = {};

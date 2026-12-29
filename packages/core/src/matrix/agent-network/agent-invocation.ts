@@ -7,7 +7,7 @@ import { createOnce, type Once } from '../once.js';
 import type { Principal } from '../principal.js';
 import { inSpan } from '../spans.js';
 import type { NetworkTraceStatus, TracedToolCall } from '../tracing/network-tracer.js';
-import { addUsage, type ReportDetails, type RunUsage, type UsageReport } from '../usage.js';
+import type { ReportDetails, UsageReport } from '../usage.js';
 import { EmitValidationError, handled } from '../validation.js';
 import type { EventMeta } from './agent-network-event.js';
 import { askInRun } from './asks.js';
@@ -53,6 +53,7 @@ import {
 import { foldReadReporter } from './run-metrics.js';
 import type { RunRecord } from './run-records.js';
 import type { ClaimedRun } from './run-starter.js';
+import { spendingIn } from './spent.js';
 import { createNames } from './step-names.js';
 import { LONG_WAIT } from './stuck-wait.js';
 import { isSureOf } from './sure-of-run.js';
@@ -306,7 +307,7 @@ export function handleEntry(
   };
   /** What the ledger is to know of it. */
   const result = () => ({
-    usage,
+    usage: spending.usage(),
     took,
     gaveUp: [...asked].filter((id) => run.asks.get(id)?.state !== 'answered'),
   });
@@ -327,7 +328,7 @@ export function handleEntry(
       for (const { run, by } of opening) if (run.neverBegan()) calls.cut(by);
     },
   });
-  let usage: RunUsage | undefined;
+  const spending = spendingIn(run, handling, entry.transient);
   const nameOf = createNames();
   const callIdOf = (toolName: string, input: unknown): string =>
     nameOf(`${meta.eventId}:${agentId}:${toolName}`, input);
@@ -337,7 +338,11 @@ export function handleEntry(
       runId: meta.runId,
       agentId,
       eventId,
-      find: (id) => resumed?.work.notes.once.get(id),
+      find: (id, toolCallId) => {
+        const note = resumed?.work.notes.once.get(id);
+        if (note) spending.stepFound(toolCallId);
+        return note;
+      },
       mayBegin: async (toolCallId) => {
         await told?.keep();
         const by = toolCallId === undefined ? undefined : { toolCallId };
@@ -360,7 +365,12 @@ export function handleEntry(
           const isOver = run.outcome && !run.isHandedOver && !takesLastWords(run);
           if (isOver || isTooLate()) return tooLate(call.tool);
           const step = untilNoted(run, once(key, fn));
-          return handled(step.then((result) => (isTooLate() ? tooLate() : result)));
+          return handled(
+            step.then((result) => {
+              if (isNoted) spending.stepDone(call.tool?.toolCallId);
+              return isTooLate() ? tooLate() : result;
+            }),
+          );
         };
       },
     };
@@ -621,13 +631,15 @@ export function handleEntry(
         tracing: scope,
         signal,
         reportUsage: (report: UsageReport, source?: ReportDetails) => {
+          const toolCallId = source?.tool?.toolCallId;
           const added = internals.reportUsage(run, meta, report, {
             agentId,
             source,
             tracer: networkTracer,
             scope,
+            isCounted: (usage) => spending.isCounted(usage, toolCallId),
           });
-          if (isNoted) usage = addUsage(usage, added);
+          if (added && internals.notes.areKept(run)) spending.add(added, toolCallId);
         },
         complete: () =>
           enqueue(

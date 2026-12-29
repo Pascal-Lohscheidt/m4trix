@@ -95,9 +95,8 @@ describe('a tree of runs', () => {
     await expectWhole(forest, plan);
     const whole = await growWhole(plan);
     expect(summaryOf(forest.stored)).toEqual(whole.summary);
-    for (const [id, tokens] of Object.entries(usageOf(forest.stored))) {
-      expect(tokens, id).toBeLessThanOrEqual(whole.usage[id] as number);
-    }
+    // Not a token is lost, and none is counted twice.
+    expect(usageOf(forest.stored)).toEqual(whole.usage);
     // Unlike after a crash, a step comes to its end, and is known to the next process.
     for (const [id, { results }] of forest.deeds.once) expect(results, id).toHaveLength(1);
     // Who sees a run fail logs that, and nobody else says that something went wrong.
@@ -109,6 +108,10 @@ describe('a tree of runs', () => {
     const plan = drawPlan(random);
     const { forest } = await growWithDeploys(plan, random, { areMortal: true });
     await expectWhole(forest, plan);
-    expect(summaryOf(forest.stored)).toEqual((await growWhole(plan)).summary);
+    const whole = await growWhole(plan);
+    expect(summaryOf(forest.stored)).toEqual(whole.summary);
+    for (const [id, tokens] of Object.entries(usageOf(forest.stored))) {
+      expect(tokens, id).toBeLessThanOrEqual(whole.usage[id] as number);
+    }
   });
 });

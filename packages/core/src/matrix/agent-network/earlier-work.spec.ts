@@ -91,6 +91,26 @@ describe('readEarlierWork', () => {
     expect(readEarlierWork({ epoch: 1, log: [], notes: [] }).usage).toBeUndefined();
   });
 
+  it('goes on from what was noted last of an agent that was at work when the run was handed over', () => {
+    const spent = (...by: ReadonlyArray<readonly [agentId: string, tokens: number]>) => ({
+      by: by.map(([agentId, tokens]) => ({ agentId, eventId: 'e1', usage: usage(tokens) })),
+    });
+    const notes = [
+      note(['spent', 1], spent(['writer', 3], ['editor', 10], ['reader', 100])),
+      note(['spent', 10], spent(['writer', 7])),
+      note(['spent', 2], spent(['writer', 5])),
+      // Each note has all that was reported until then.
+      note(['handled', 'editor', 'e1'], { usage: usage(20) }),
+      // Of an older version, which does not know what was noted before.
+      note(['handled', 'reader', 'e1'], { usage: usage(50) }),
+      note(['handled', 'writer', 'e2'], { usage: usage(1000) }),
+    ];
+    const work = readEarlierWork({ epoch: 11, log: [], notes });
+    expect(work.usage).toMatchObject({ inputTokens: 1127, totalTokens: 1127 });
+    expect(work.spentOn('writer', 'e1')?.usage.totalTokens).toBe(7);
+    expect(work.spentOn('singer', 'e1')).toBeUndefined();
+  });
+
   const usage = (inputTokens: number) => ({
     inputTokens,
     outputTokens: 0,

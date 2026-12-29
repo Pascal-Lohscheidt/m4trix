@@ -127,7 +127,8 @@ export type PlaneInternals = {
    * Records a `reportUsage()` call of an invocation of `agentId` in `run`: adds it to the usage of
    * the run and of those it was begun in, passes it to `tracer.onUsage`, and fails each of these
    * runs that goes over a usage budget, after what the agent emits in the same breath (or when
-   * `source.checkLater` says so). Returns what was added.
+   * `source.checkLater` says so). Returns what was added: nothing when an earlier process of the run
+   * has counted it.
    */
   readonly reportUsage: (
     run: RunRecord,
@@ -138,8 +139,9 @@ export type PlaneInternals = {
       source: ReportDetails | undefined;
       tracer: NetworkTracer;
       scope: RunTraceScope;
+      isCounted: (usage: UsageReport) => boolean;
     },
-  ) => UsageReport;
+  ) => UsageReport | undefined;
   /**
    * `EventPlane.reportAgentError`. When the run goes on, `note` has the ledger know of the failure
    * first, and of the `ask` that is told of it.
