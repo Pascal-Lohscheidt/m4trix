@@ -1,6 +1,6 @@
 // @vitest-environment node
 /** How much a client may send: `maxBodyBytes` of `registerSSEStream` and `chatEndpoint`. */
-import { Agent as HttpAgent, createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, Agent as HttpAgent, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeStream } from 'node:stream/web';

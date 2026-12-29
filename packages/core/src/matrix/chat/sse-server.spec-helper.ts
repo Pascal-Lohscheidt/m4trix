@@ -1,5 +1,5 @@
-import { formatSSE } from '../io/protocols/sse.js';
 import { sseEventId } from '../io/expose.js';
+import { formatSSE } from '../io/protocols/sse.js';
 import type { FollowedEvent } from './follow-run.js';
 
 /** What a page asked for. */

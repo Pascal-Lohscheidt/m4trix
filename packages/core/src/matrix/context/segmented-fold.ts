@@ -1,7 +1,6 @@
 import { Schema as S } from 'effect';
 import type { EventEnvelope } from '../agent-builder.js';
 import type { AgentNetworkEventDef, EnvelopeLike } from '../agent-network/agent-network-event.js';
-import type { FoldCheckpointEventName } from './fold-checkpoint.js';
 import {
   type AnyContextFold,
   type ContextFoldBase,
@@ -14,6 +13,7 @@ import {
   type UnhandledFoldEvent,
   type ValidFoldName,
 } from './context-fold.js';
+import type { FoldCheckpointEventName } from './fold-checkpoint.js';
 
 type EventDef = AgentNetworkEventDef<string, S.Constraint>;
 

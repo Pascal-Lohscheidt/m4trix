@@ -7,8 +7,8 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import { letTimePass } from './fake-clock.spec-helper.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   SECOND,
   untilOver,

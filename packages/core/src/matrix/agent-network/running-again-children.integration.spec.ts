@@ -6,8 +6,8 @@ import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { contextId, useFakeProcesses } from './processes.spec-helper.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   SECOND,
   untilOver,

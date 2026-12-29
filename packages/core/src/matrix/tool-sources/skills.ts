@@ -1,8 +1,8 @@
+import { cutText, oneLine } from '../text.js';
 import { type AnyToolDefinition, Tool } from '../tool.js';
 import { asAnswer, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
-import { cutText, oneLine } from '../text.js';
 
 /** The file with the instructions of a skill. */
 const INSTRUCTIONS = 'SKILL.md';

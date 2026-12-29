@@ -1,3 +1,4 @@
+import { cutError, jsonText } from '../text.js';
 import type { AnyToolDefinition, BoundTool } from '../tool.js';
 import { TOOL_NAME_PATTERN, Tool } from '../tool.js';
 import { ToolDefinitionError } from '../tool-errors.js';
@@ -6,7 +7,6 @@ import type { ToolSource } from '../tool-source.js';
 import { abortable } from './abortable.js';
 import { isRecord } from './json-schema-tool.js';
 import { outputOf } from './mcp-result.js';
-import { cutError, jsonText } from '../text.js';
 import { wellFormed, withPlainRoot } from './well-formed-schema.js';
 
 /** The most pages of a tool list that are read. */

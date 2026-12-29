@@ -7,8 +7,8 @@ import { ChildRunEnded } from './child-run-ended.js';
 import { storeKeyOf } from './history.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   type ProcessOptions,
   SECOND,

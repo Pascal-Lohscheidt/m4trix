@@ -2,19 +2,19 @@ import { Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import { Tool } from '../tool.js';
-import { noopNetworkTracer, type NetworkRunStart } from '../tracing/network-tracer.js';
+import { type NetworkRunStart, noopNetworkTracer } from '../tracing/network-tracer.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { ChildRunEnded } from './child-run-ended.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import type { RecoveryOptions } from './recovery.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   type ProcessOptions,
   SECOND,
-  startWith,
   type StoreCall,
+  startWith,
   storeCall,
   untilOver,
   wait,

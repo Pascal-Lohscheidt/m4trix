@@ -3,12 +3,12 @@ import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { Agent, type AgentContext } from '../agent.js';
 import { Tool } from '../tool.js';
 import { EmitValidationError } from '../validation.js';
-import { AgentAbortedError } from './run-lifecycle.js';
 import { AgentNetwork, type AgentNetworkSetupOptions, type AnyAgent } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 import { createInMemoryTransport } from './event-transport.js';
 import { AskTimeoutError } from './replies.js';
+import { AgentAbortedError } from './run-lifecycle.js';
 import type { RunHandle } from './run-options.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({}));

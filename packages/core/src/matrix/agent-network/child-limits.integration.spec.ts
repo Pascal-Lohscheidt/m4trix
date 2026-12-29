@@ -5,8 +5,8 @@ import { registerSSEStream, type SseProxyConsumerOptions } from '../io/proxy-con
 import { AgentNetwork } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { RunEndedError } from './run-errors.js';
-import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 import type { ChildRunOptions, StartRunOptions } from './run-options.js';
+import type { NetworkStartOptions, RunningNetwork } from './running-network.js';
 
 const Go = AgentNetworkEvent.of('go', S.Struct({}));
 const Work = AgentNetworkEvent.of('work', S.Struct({ how: S.String }));

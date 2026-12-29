@@ -3,7 +3,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema as S, type Scope } 
 import { describe, expect, expectTypeOf, it, test, vi } from 'vitest';
 import { runTransportContract } from '../../testing/index.js';
 import { Agent } from '../agent.js';
-import { createInMemoryTransport, type EventTransport, AskTimeoutError } from '../index.js';
+import { AskTimeoutError, createInMemoryTransport, type EventTransport } from '../index.js';
 import { registerSSEStream } from '../io/proxy-consumer.js';
 import { AgentNetwork, type AgentNetworkSetupOptions } from './agent-network.js';
 import { AgentNetworkEvent } from './agent-network-event.js';

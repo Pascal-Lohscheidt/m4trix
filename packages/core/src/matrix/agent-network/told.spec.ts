@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { inboxFrom } from '../inbox.js';
 import type { Envelope } from './envelope.js';
 import { ConversationBusyError } from './run-errors.js';
-import { createTold, type EarlierTold, takenIn, type ToldNote } from './told.js';
+import { createTold, type EarlierTold, type ToldNote, takenIn } from './told.js';
 
 const event = (id: string, name = 'msg', meta: object = {}): Envelope => ({
   name,

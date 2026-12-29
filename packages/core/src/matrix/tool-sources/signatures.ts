@@ -1,9 +1,9 @@
 import { Schema as S } from 'effect';
+import { oneLine } from '../text.js';
 import type { AnyToolDefinition } from '../tool.js';
 import { deriveToolJsonSchema } from '../tool-formatters.js';
 import { isRecord } from './json-schema-tool.js';
 import { mcpOutputSchemaOf } from './mcp-tools.js';
-import { oneLine } from '../text.js';
 import { resolveRef, wellFormed } from './well-formed-schema.js';
 
 type JsonRecord = Record<string, unknown>;

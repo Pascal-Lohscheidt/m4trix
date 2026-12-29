@@ -1,9 +1,9 @@
 import {
+  SchemaAST as AST,
   Effect,
   Option,
   Result,
   Schema as S,
-  SchemaAST as AST,
   SchemaGetter,
   type SchemaIssue,
   SchemaTransformation,

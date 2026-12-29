@@ -13,8 +13,8 @@ import {
 } from './processes.spec-helper.js';
 import type { RecoveryOptions } from './recovery.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   type ProcessOptions,
   SECOND,

@@ -4,7 +4,7 @@
  * a client-chosen name could forge a checkpoint that every later read restores, or end a run for
  * its clients.
  */
-import { Effect, Result, Queue, Schema as S } from 'effect';
+import { Effect, Queue, Result, Schema as S } from 'effect';
 import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type * as Root from '../../index.js';
 import * as root from '../../index.js';

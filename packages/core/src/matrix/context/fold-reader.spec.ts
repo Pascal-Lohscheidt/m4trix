@@ -25,20 +25,20 @@ import {
   DEFAULT_FOLD_CACHE_TTL,
   type FoldCacheOptions,
 } from './fold-cache.js';
+import type { FoldAccessor } from './fold-compaction.js';
 import {
   addFolds,
+  type CompactingFoldReader,
   createFoldReader,
   type DuplicateFoldName,
   type FoldAccessors,
   type FoldCacheEntry,
-  type CompactingFoldReader,
   type FoldReader,
   type FoldReaderOptions,
   type FoldReadInfo,
   foldAccessors,
   type UniqueFolds,
 } from './fold-reader.js';
-import type { FoldAccessor } from './fold-compaction.js';
 import { ContextView } from './view.js';
 
 /* ─── Fixtures ─── */

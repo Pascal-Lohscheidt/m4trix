@@ -19,16 +19,16 @@ import type {
   FoldCannotCompact,
   FoldCompact,
   FoldCompactFn,
-  SegmentedCompaction,
   SegmentedCompactInput,
+  SegmentedCompaction,
   SegmentedCompactOptions,
   SegmentedFoldCompact,
 } from './fold-compaction.js';
 import {
+  type CompactingFoldReader,
   createFoldReader,
   type FoldAccessors,
   type FoldCacheEntry,
-  type CompactingFoldReader,
   foldAccessors,
 } from './fold-reader.js';
 import { SegmentedFold, type SegmentedState } from './segmented-fold.js';

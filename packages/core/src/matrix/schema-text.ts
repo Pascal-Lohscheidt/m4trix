@@ -1,4 +1,4 @@
-import { type Schema as S, SchemaAST as AST } from 'effect';
+import { SchemaAST as AST, type Schema as S } from 'effect';
 
 /**
  * @internal The name a declaration goes by: the `title` or `identifier` given to it, else Effect's

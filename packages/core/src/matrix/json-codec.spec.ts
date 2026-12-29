@@ -1,11 +1,11 @@
 import {
+  type SchemaAST as AST,
   Duration,
   Effect,
   Option,
   Redacted,
   Result,
   Schema as S,
-  type SchemaAST as AST,
   SchemaTransformation,
 } from 'effect';
 import { describe, expect, expectTypeOf, test } from 'vitest';

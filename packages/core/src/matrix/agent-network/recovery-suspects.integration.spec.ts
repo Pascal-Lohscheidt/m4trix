@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { useFakeProcesses } from './processes.spec-helper.js';
-import { type DieAt, type Deployment, deployment, SECOND, wait } from './recovery.spec-helper.js';
+import { type Deployment, type DieAt, deployment, SECOND, wait } from './recovery.spec-helper.js';
 
 /** Which of the runs that a process had when it crashed may be the reason, and what that costs. */
 

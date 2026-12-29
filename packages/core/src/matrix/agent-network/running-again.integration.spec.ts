@@ -6,8 +6,8 @@ import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { contextId, soon, Token, useFakeProcesses } from './processes.spec-helper.js';
 import {
-  type DieAt,
   type Deployment,
+  type DieAt,
   deployment,
   type ProcessOptions,
   SECOND,
