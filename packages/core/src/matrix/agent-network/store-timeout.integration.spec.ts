@@ -125,8 +125,8 @@ async function play(running: RunningNetwork) {
   return { outcome, took: Date.now() - startedAt };
 }
 
-const timedOut = (call: string, timeoutMillis = 10 * SECOND) =>
-  expect.objectContaining({ _tag: 'StoreTimeoutError', call, timeoutMillis });
+const timedOut = (call: string, timeoutMs = 10 * SECOND) =>
+  expect.objectContaining({ _tag: 'StoreTimeoutError', call, timeoutMs });
 
 const post = (): Request =>
   new Request('http://test/', {
@@ -351,7 +351,7 @@ describe('a store that does not answer a question', () => {
       name: 'StoreTimeoutError',
       message: 'The store did not answer "readContext" within 500ms',
       call: 'readContext',
-      timeoutMillis: 500,
+      timeoutMs: 500,
     });
     await expect(soon(history.latest(Go))).rejects.toEqual(timedOut('readLatest', 500));
     await expect(soon(running.plane.history(ids).run())).rejects.toEqual(timedOut('readRun', 500));

@@ -294,8 +294,7 @@ describe('agent names', () => {
       .produce();
 
     expect(agent.getId()).toBe('answerer');
-    expect(agent.getName()).toBe('answerer');
-    expect(agent.getListensTo()).toEqual(['asked']);
+    expect(agent.getListensTo()).toEqual([Asked]);
     expect(agent.getConcurrency()).toBe(2);
   });
 
@@ -320,7 +319,7 @@ describe('agent names', () => {
       .logic(async () => {})
       .produce({ n: 1 });
 
-    expect(agent.getName()).toBe('kept');
+    expect(agent.getId()).toBe('kept');
   });
 
   test('produce(params, { name }) names (or renames) one instance', () => {
@@ -330,7 +329,7 @@ describe('agent names', () => {
     expect(named.produce({}, { name: 'worker-2' }).getId()).toBe('worker-2');
     expect(named.produce({}, {}).getId()).toBe('worker');
     expect(named.produce().getId()).toBe('worker');
-    expect(unnamed.produce({}, { name: 'late' }).getName()).toBe('late');
+    expect(unnamed.produce({}, { name: 'late' }).getId()).toBe('late');
   });
 
   test.each([
@@ -379,7 +378,7 @@ describe('agent names', () => {
       builder
         .logic(async () => {})
         .produce({ n: 1 })
-        .getName(),
+        .getId(),
     ).toEqualTypeOf<string>();
   });
 });

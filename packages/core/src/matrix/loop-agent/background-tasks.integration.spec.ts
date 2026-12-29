@@ -940,13 +940,13 @@ test('an agent without a sub-agent in the background is as it was', () => {
   const plain = LoopAgent.of('plain', { model, tools });
   const names = (agent: typeof plain) => agent.getEmits?.().map(({ name }) => name);
 
-  expect(plain.getListensTo?.()).toEqual(['chat.user-message', 'chat.approval-decided']);
+  expect(plain.getListensTo?.()).toEqual([UserMessage, ApprovalDecided]);
   expect(names(plain)).not.toContain(TaskFinished.name);
 
   const background = [subAgentTool('dig', { description, model, background: true })];
   for (const own of [background, [toolSearch({ tools: background })]]) {
     const agent = LoopAgent.of('support', { model, tools: own });
-    expect(agent.getListensTo?.()).toContain('m4trix:child.ended');
+    expect(agent.getListensTo?.()).toContain(ChildRunEnded);
     expect(names(agent)).toContain(TaskFinished.name);
   }
 });

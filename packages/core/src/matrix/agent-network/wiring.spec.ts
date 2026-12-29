@@ -468,7 +468,7 @@ describe('network wiring check', () => {
           const anything: AnyAgent = {
             getId: () => 'custom-agent',
             invoke: async () => {},
-            getListensTo: () => ['start'],
+            getListensTo: () => [start],
           };
           // An agent that does not say what it emits may emit `done`.
           registerAgent(anything).subscribe(mainChannel).publishTo(createChannel('free'));
@@ -495,7 +495,7 @@ describe('network wiring check', () => {
       const aggregator = EventAggregator.of('aggregator')
         .listensTo([start])
         .folds([Conversation])
-        .mapToEmit(() => {});
+        .logic(() => {});
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
           mainChannel.events([start, answer, done]);
@@ -565,7 +565,7 @@ describe('network wiring check', () => {
               EventAggregator.of('aggregator')
                 .listensTo([start])
                 .folds([Conversation])
-                .mapToEmit(() => {}),
+                .logic(() => {}),
             ).subscribe(mainChannel);
           },
           { logger: recordingLogger() },
@@ -654,7 +654,7 @@ describe('network wiring check', () => {
       const aggregator = EventAggregator.of('aggregator')
         .listensTo([start])
         .folds([makeLog()])
-        .mapToEmit(() => {});
+        .logic(() => {});
       const error = setupError(() =>
         AgentNetwork.setup(
           ({ mainChannel, registerAgent }) => {
@@ -687,7 +687,7 @@ describe('network wiring check', () => {
       const aggregator = EventAggregator.of('aggregator')
         .listensTo([start])
         .folds([Copy])
-        .mapToEmit(() => {});
+        .logic(() => {});
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent }) => {
           registerAgent(model).subscribe(mainChannel);
@@ -758,7 +758,7 @@ describe('network wiring check', () => {
             EventAggregator.of('aggregator')
               .listensTo([start])
               .folds([Conversation, Replies])
-              .mapToEmit(() => {}),
+              .logic(() => {}),
           ).subscribe(mainChannel);
         },
         { logger: recordingLogger(), wiring: { ignore: ['agent-not-subscribed'] } },

@@ -270,7 +270,7 @@ const CASES: Case[] = [
   {
     what: 'publishers wait until its agent has room',
     begin: async (held) => {
-      const app = await start([worker(held)], {}, { capacity: 1 });
+      const app = await start([worker(held)], {}, { mailboxCapacity: 1 });
       const api = app.expose(registerSSEStream());
       const run = await begun(app, ['go', ...Array(4).fill('next'), ...Array(4).fill('last')]);
       void Promise.all(Array.from({ length: 4 }, () => api.publish(Next.make({}), { meta: ids })));
@@ -292,7 +292,7 @@ const CASES: Case[] = [
   {
     what: 'its agent has no room yet for events from outside, whose publishers gave up',
     begin: async (held) => {
-      const app = await start([worker(held)], {}, { capacity: 1 });
+      const app = await start([worker(held)], {}, { mailboxCapacity: 1 });
       const run = await begun(app, ['go', 'next', 'next', 'next', 'last', 'last', 'last']);
       await held.isReached;
       await app.expose(registerSSEStream()).publish(Next.make({}), { meta: ids });
@@ -586,7 +586,7 @@ describe('a run that nobody ends', () => {
       expect(failure).toBeUndefined();
       await minutes(0.2);
       await vi.waitFor(() =>
-        expect(failure).toMatchObject({ cause: { kind: 'idle-timeout', timeoutMillis: 180_000 } }),
+        expect(failure).toMatchObject({ cause: { kind: 'idle-timeout', timeoutMs: 180_000 } }),
       );
     });
   });

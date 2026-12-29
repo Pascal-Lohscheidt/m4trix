@@ -151,7 +151,6 @@ describe('an agent that a tool brings', () => {
     const own: AnyAgent = {
       getId: () => 'own',
       getListensTo: () => worker.getListensTo(),
-      getListensToEvents: () => worker.getListensToEvents(),
       invoke: (options) => worker.invoke(options as never),
     };
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {

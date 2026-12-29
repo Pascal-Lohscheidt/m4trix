@@ -364,7 +364,7 @@ export {
   type ProxyEventMeta,
   type ProxyExposeContext,
   type ProxyPrincipalOptions,
-  type PublishInboundOptions,
+  type PublishOptions,
   type PublishTarget,
   registerCustomProxy,
   registerSSEStream,
@@ -428,7 +428,7 @@ export type {
 export { type CompleteOptions, complete, type ModelCompletion } from './model/complete.js';
 export { ModelError } from './model/model-error.js';
 export { isRetryableError } from './model/provider-errors.js';
-export { type ModelRetry, type RetryOptions, withFallback, withRetry } from './model/retry.js';
+export { type ModelRetry, type ModelRetryOptions, withFallback, withRetry } from './model/retry.js';
 export type { OnceControls, OnceFn } from './once.js';
 export type { Principal } from './principal.js';
 export {

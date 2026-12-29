@@ -11,7 +11,7 @@ import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-net
 import { ChannelName } from '../identifiers/channel-name.js';
 import type { Principal } from '../principal.js';
 import { Tool } from '../tool.js';
-import { type PublishInboundOptions, registerSSEStream } from './proxy-consumer.js';
+import { type PublishOptions, registerSSEStream } from './proxy-consumer.js';
 import type { AuthResult, ExposedStream, ExposeRequest, OnRequestContext } from './types.js';
 
 const messageEvent = AgentNetworkEvent.of('message', S.Struct({ text: S.String }));
@@ -445,9 +445,9 @@ describe('expose tenancy', () => {
       readonly [claim: string]: unknown;
     }>();
     expectTypeOf<OnRequestContext['principal']>().toEqualTypeOf<Principal | undefined>();
-    expectTypeOf<PublishInboundOptions['principal']>().toEqualTypeOf<Principal | undefined>();
+    expectTypeOf<PublishOptions['principal']>().toEqualTypeOf<Principal | undefined>();
     // Proxy meta cannot carry a principal: it is passed explicitly.
-    expectTypeOf<NonNullable<PublishInboundOptions['meta']>>().not.toHaveProperty('principalId');
+    expectTypeOf<NonNullable<PublishOptions['meta']>>().not.toHaveProperty('principalId');
     Agent.of('message-listener')
       .listensTo([messageEvent])
       .logic(async (ctx) => {

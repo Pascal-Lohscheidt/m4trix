@@ -389,7 +389,7 @@ async function record(snippet: LoadedSnippet, recorder: Recorder): Promise<DocsR
       const emits = reg.agent.getEmits?.();
       return {
         name: reg.agent.getId(),
-        listensTo: listensTo.length > 0 ? [...listensTo] : null,
+        listensTo: listensTo.length > 0 ? listensTo.map((event) => event.name) : null,
         emits: emits ? unique(emits.map((event) => event.name)) : null,
         subscribes: unique(reg.subscribedTo.map((channel) => channel.name)),
         publishesTo: unique(reg.publishesTo.map((channel) => channel.name)),

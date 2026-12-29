@@ -305,7 +305,7 @@ describe('random trees of runs', () => {
       vi.useFakeTimers({ toFake: [...FAKED] });
       const random = randomFrom(seed);
       const { network, stored, farewells, work, whenStuck } = createNetwork(random);
-      const app = await network.start({ capacity: random.oneOf([1, 2, 16]) });
+      const app = await network.start({ mailboxCapacity: random.oneOf([1, 2, 16]) });
       whenStuck((runId) => void sleep(random.upTo(5)).then(() => app.cancel(runId)));
       const api = app.expose(
         registerSSEStream({ triggerEvents: [Grow], children: true, reconnectWindow: 0 }),

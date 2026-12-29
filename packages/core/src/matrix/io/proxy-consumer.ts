@@ -199,7 +199,7 @@ export type ProxyExposeContext<
   createInteractiveStream: (
     opts: Omit<SseProxyConsumerOptions<TDeps>, 'channel'>,
   ) => SseProxyHandle;
-  publish: (event: UnboundEvent | Envelope, opts?: PublishInboundOptions) => Promise<boolean>;
+  publish: (event: UnboundEvent | Envelope, opts?: PublishOptions) => Promise<boolean>;
   withMeta: (meta: ProxyEventMeta, options?: ProxyPrincipalOptions) => BoundProxyPublisher;
   /**
    * Publishes an event that arrived over the proxy's wire, as `publish` of
@@ -259,7 +259,7 @@ export type ProxyPrincipalOptions = {
   principal?: Principal;
 };
 
-export type PublishInboundOptions = {
+export type PublishOptions = {
   target?: PublishTarget;
   meta?: ProxyEventMeta;
 } & ProxyPrincipalOptions;
@@ -285,7 +285,7 @@ export type InteractiveProxyHandle = ExposedAPI & {
    * When another run is going on in the conversation, a run it begins waits for that, and so does
    * this call; or it rejects with `ConversationBusyError` (see `whenBusy`).
    */
-  publish(event: UnboundEvent | Envelope, opts?: PublishInboundOptions): Promise<boolean>;
+  publish(event: UnboundEvent | Envelope, opts?: PublishOptions): Promise<boolean>;
   withMeta(meta: ProxyEventMeta, options?: ProxyPrincipalOptions): BoundProxyPublisher;
   /**
    * Answers an agent's `ask`: `to` is the `meta` of the event it asked with, as the client got it
@@ -424,7 +424,7 @@ export function createInboundPublisher(ctx: {
 }): Pick<InteractiveProxyHandle, 'publish' | 'withMeta'> {
   const publish = async (
     event: UnboundEvent | Envelope,
-    opts?: PublishInboundOptions,
+    opts?: PublishOptions,
   ): Promise<boolean> => {
     const channel = resolvePublishTarget(ctx.network, ctx.channels, opts?.target ?? 'main');
     const meta = isEnvelope(event) ? event.meta : (opts?.meta ?? {});

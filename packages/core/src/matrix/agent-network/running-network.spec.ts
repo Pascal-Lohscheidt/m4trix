@@ -700,7 +700,7 @@ describe('run.events', () => {
         expect(await collect(run.events([Token]))).toHaveLength(200);
         expect((await stuck.next()).value.name).toBe('token');
       },
-      { start: { capacity: 1 } },
+      { start: { mailboxCapacity: 1 } },
     );
   });
 
@@ -1208,7 +1208,7 @@ describe('network.start and startScoped', () => {
     await app.stop();
   });
 
-  test('agents share the capacity it is started with', async () => {
+  test('agents share the `mailboxCapacity` it is started with', async () => {
     await withApp(
       async (app) => {
         const runs = await Promise.all(
@@ -1218,7 +1218,7 @@ describe('network.start and startScoped', () => {
         );
         expect(runs.map((run) => run.text)).toEqual(Array.from({ length: 20 }, (_, i) => `${i}`));
       },
-      { start: { capacity: 1 } },
+      { start: { mailboxCapacity: 1 } },
     );
   });
 });

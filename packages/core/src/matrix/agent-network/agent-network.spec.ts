@@ -159,7 +159,7 @@ describe('AgentNetwork', () => {
       const aggregator = EventAggregator.of('aggregator')
         .listensTo([trigger])
         .emits([aggregated])
-        .mapToEmit(({ triggerEvent, emit }) => {
+        .logic(({ triggerEvent, emit }) => {
           emit(aggregated.make({ text: triggerEvent.payload.text }));
         });
 
@@ -243,7 +243,7 @@ describe('AgentNetwork', () => {
         make('small'),
         EventAggregator.of('counter')
           .listensTo([Said])
-          .mapToEmit(() => {}),
+          .logic(() => {}),
       ];
       const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {
         registerAgent(make('large')).subscribe(mainChannel).publishTo(mainChannel);
@@ -345,7 +345,7 @@ describe('AgentNetwork', () => {
           registerAgent(
             EventAggregator.of('joiner')
               .listensTo([job])
-              .mapToEmit(() => {}),
+              .logic(() => {}),
           );
         }),
       ).toThrow('two agents are named "joiner"');

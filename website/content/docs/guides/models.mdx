@@ -84,7 +84,7 @@ For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
 | An overload the provider reports in the middle of a stream | Errors of your own code |
 | An answer that breaks off | |
 
-- **Waiting.** One second before the first retry, then twice as long each time, with up to half of it taken away at random. When the provider sends `retry-after`, that counts instead. If it asks for more than `maxDelay` (one minute), the error is thrown at once, so a fallback gets its turn.
+- **Waiting.** One second before the first retry, then twice as long each time, with up to half of it taken away at random. When the provider sends `retry-after`, that counts instead. If it asks for more than `maxDelay` (one minute), the error is thrown at once, so a fallback gets its turn. Set both with `withRetry(model, { delay: '2 seconds', maxDelay: '5 minutes' })`.
 - **A request that is refused** (400, 404, 413, 422) is sent once more when it has reasoning of earlier answers in it, this time without. See [Keep what came before](#keep-what-came-before).
 - **Your own rule.** `withRetry(model, { retryable: (error) => isRetryableError(error) || … })`.
 - **Who answered** is in `message.model` and `usage.model`. When no model answers, a `ModelError` has all errors in `errors`.

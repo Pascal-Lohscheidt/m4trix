@@ -357,7 +357,7 @@ describe('run limits', () => {
       const { outcome, events, ticks } = await Effect.runPromise(
         Effect.gen(function* () {
           // Room for every tick: the queue is only read once the run ended.
-          const { plane } = yield* network.startScoped({ capacity: 64 });
+          const { plane } = yield* network.startScoped({ mailboxCapacity: 64 });
           const tickQueue = yield* plane.subscribe(main, (e) => e.name === 'tick');
           const result = yield* runToEnd(plane, 'run-1');
           return { ...result, ticks: yield* Queue.takeAll(tickQueue) };

@@ -5,17 +5,17 @@
     "layers": "type Area = typeof Area.Type\ntype Findings = ReadonlyArray<typeof Finding.payload.Type>\n\n// What the agents need from outside. The server passes the real ones, a test passes mocks.\nexport const Llm = DependencyLayer.of({ name: 'Llm' }).define<{\n  plan(problem: string): Promise<string[]>\n  questions(steps: string[]): Promise<Record<Area, string>>\n  query(area: Area, question: string): Promise<string>\n  summarize(area: Area, result: string): Promise<string>\n  chooseRollback(findings: Findings): Promise<{ deploy: string; reason: string }>\n  explain(findings: Findings, approved: boolean): AsyncIterable<string>\n}>()\n\nexport const Ops = DependencyLayer.of({ name: 'Ops' }).define<{\n  searchLogs(query: string): Promise<string>\n  queryMetrics(query: string): Promise<string>\n  diffDeploy(query: string): Promise<string>\n  rollBack(deploy: string): Promise<void>\n}>()",
     "triage": "export const triage = Agent.of('triage')\n  .listensTo([UserMessage])\n  .emits([Plan, Investigate])\n  .dependsOn(Llm)\n  .logic(async ({ triggerEvent, emit, layers }) => {\n    const steps = await layers.Llm.plan(triggerEvent.payload.text)\n    emit(Plan.make({ steps }))\n\n    // Fan out: one event per area, picked up in parallel.\n    const questions = await layers.Llm.questions(steps)\n    for (const area of Area.literals) {\n      emit(Investigate.make({ area, question: questions[area] }))\n    }\n  })",
     "investigators": "const TOOLS = { logs: 'searchLogs', metrics: 'queryMetrics', deploys: 'diffDeploy' } as const\n\nconst investigator = (area: Area) =>\n  Agent.of(area)\n    .listensTo([Investigate])\n    .emits([ToolCall, Finding])\n    .dependsOn(Llm, Ops)\n    .logic(async ({ triggerEvent, emit, layers }) => {\n      if (triggerEvent.payload.area !== area) return\n\n      const query = await layers.Llm.query(area, triggerEvent.payload.question)\n      const tool = TOOLS[area]\n      emit(ToolCall.make({ area, tool }))\n      const result = await layers.Ops[tool](query)\n      emit(ToolCall.make({ area, tool, result }))\n\n      emit(Finding.make({ area, summary: await layers.Llm.summarize(area, result) }))\n    })\n\nexport const logs = investigator('logs')\nexport const metrics = investigator('metrics')\nexport const deploys = investigator('deploys')",
-    "findings": "// Fan in: gets every finding, and emits once, when the third one has come.\nexport const findings = EventAggregator.of('findings')\n  .listensTo([Finding])\n  .emits([FindingsReady])\n  .emitWhen(async ({ history, triggerEvent }) => {\n    const all = (await history.run()).filter(Finding.is)\n    return all[2]?.meta.eventId === triggerEvent.meta.eventId\n  })\n  .mapToEmit(async ({ history, emit }) => {\n    const all = (await history.run()).filter(Finding.is)\n    emit(FindingsReady.make({ findings: all.map((event) => event.payload) }))\n  })",
+    "findings": "// Fan in: gets every finding, and emits once, when the third one has come.\nexport const findings = EventAggregator.of('findings')\n  .listensTo([Finding])\n  .emits([FindingsReady])\n  .emitWhen(async ({ history, triggerEvent }) => {\n    const all = (await history.run()).filter(Finding.is)\n    return all[2]?.meta.eventId === triggerEvent.meta.eventId\n  })\n  .logic(async ({ history, emit }) => {\n    const all = (await history.run()).filter(Finding.is)\n    emit(FindingsReady.make({ findings: all.map((event) => event.payload) }))\n  })",
     "remediator": "export const remediator = Agent.of('remediator')\n  .listensTo([FindingsReady])\n  .emits([ApprovalRequested, Chunk, Answer])\n  .dependsOn(Llm, Ops)\n  .logic(async ({ triggerEvent, ask, emit, layers }) => {\n    const { findings } = triggerEvent.payload\n    const { deploy, reason } = await layers.Llm.chooseRollback(findings)\n\n    // Streams to the browser. The agent goes on when the person has answered.\n    const { approved } = await ask(\n      ApprovalRequested.make({ action: `Roll back deploy ${deploy}`, reason }),\n      ApprovalResolved,\n    )\n    if (approved) await layers.Ops.rollBack(deploy)\n\n    let text = ''\n    for await (const delta of layers.Llm.explain(findings, approved)) {\n      emit(Chunk.make({ delta }))\n      text += delta\n    }\n    emit(Answer.make({ text }))\n  })",
     "network": "export const network = AgentNetwork.dependsOn(Llm, Ops).setup(\n  ({ mainChannel, createChannel, proxy, registerAgent, endsOn }) => {\n    const work = createChannel('work')\n    const client = createChannel('client').proxy(proxy.sse())\n\n    registerAgent(triage).subscribe(mainChannel).publishTo(work).publishTo(client)\n    for (const agent of [logs, metrics, deploys]) {\n      registerAgent(agent).subscribe(work).publishTo(work).publishTo(client)\n    }\n    registerAgent(findings).subscribe(work).publishTo(work)\n    registerAgent(remediator).subscribe(work).publishTo(client)\n\n    // Listens to nothing in particular, so it gets every event on all three channels.\n    registerAgent(auditLog).subscribe(mainChannel).subscribe(work).subscribe(client)\n\n    // The run ends with the answer: m4trix:run.completed, then the stream closes.\n    endsOn(Answer)\n  },\n)"
   },
   "branches": {
     "approved": {
-      "duration": 7823,
+      "duration": 7850,
       "events": [
         {
           "i": 0,
-          "t": 4,
+          "t": 8,
           "name": "user-message",
           "channels": ["main"],
           "by": "you",
@@ -27,7 +27,7 @@
         },
         {
           "i": 1,
-          "t": 1015,
+          "t": 1020,
           "name": "plan",
           "channels": ["work", "client"],
           "by": "triage",
@@ -43,7 +43,7 @@
         },
         {
           "i": 2,
-          "t": 1369,
+          "t": 1374,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -56,7 +56,7 @@
         },
         {
           "i": 3,
-          "t": 1372,
+          "t": 1378,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -69,7 +69,7 @@
         },
         {
           "i": 4,
-          "t": 1375,
+          "t": 1381,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -82,7 +82,7 @@
         },
         {
           "i": 5,
-          "t": 1876,
+          "t": 1882,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "logs",
@@ -95,7 +95,7 @@
         },
         {
           "i": 6,
-          "t": 1929,
+          "t": 1936,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -108,7 +108,7 @@
         },
         {
           "i": 7,
-          "t": 2027,
+          "t": 2033,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -121,7 +121,7 @@
         },
         {
           "i": 8,
-          "t": 2577,
+          "t": 2586,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "logs",
@@ -135,7 +135,7 @@
         },
         {
           "i": 9,
-          "t": 2929,
+          "t": 2936,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -149,7 +149,7 @@
         },
         {
           "i": 10,
-          "t": 3180,
+          "t": 3187,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "logs",
@@ -162,7 +162,7 @@
         },
         {
           "i": 11,
-          "t": 3230,
+          "t": 3238,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -176,7 +176,7 @@
         },
         {
           "i": 12,
-          "t": 3531,
+          "t": 3538,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -189,7 +189,7 @@
         },
         {
           "i": 13,
-          "t": 3835,
+          "t": 3838,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -202,7 +202,7 @@
         },
         {
           "i": 14,
-          "t": 3838,
+          "t": 3843,
           "name": "findings-ready",
           "channels": ["work"],
           "by": "findings",
@@ -227,7 +227,7 @@
         },
         {
           "i": 15,
-          "t": 4847,
+          "t": 4852,
           "name": "approval-requested",
           "channels": ["client"],
           "by": "remediator",
@@ -240,7 +240,7 @@
         },
         {
           "i": 16,
-          "t": 5751,
+          "t": 5759,
           "name": "approval-resolved",
           "channels": ["main"],
           "by": "you",
@@ -252,7 +252,7 @@
         },
         {
           "i": 17,
-          "t": 6998,
+          "t": 7009,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -264,7 +264,7 @@
         },
         {
           "i": 18,
-          "t": 7089,
+          "t": 7103,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -276,7 +276,7 @@
         },
         {
           "i": 19,
-          "t": 7181,
+          "t": 7196,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -288,7 +288,7 @@
         },
         {
           "i": 20,
-          "t": 7271,
+          "t": 7288,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -300,7 +300,7 @@
         },
         {
           "i": 21,
-          "t": 7363,
+          "t": 7380,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -312,7 +312,7 @@
         },
         {
           "i": 22,
-          "t": 7453,
+          "t": 7472,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -324,7 +324,7 @@
         },
         {
           "i": 23,
-          "t": 7545,
+          "t": 7563,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -336,7 +336,7 @@
         },
         {
           "i": 24,
-          "t": 7637,
+          "t": 7655,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -348,7 +348,7 @@
         },
         {
           "i": 25,
-          "t": 7729,
+          "t": 7748,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -360,7 +360,7 @@
         },
         {
           "i": 26,
-          "t": 7821,
+          "t": 7840,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -372,7 +372,7 @@
         },
         {
           "i": 27,
-          "t": 7822,
+          "t": 7844,
           "name": "answer",
           "channels": ["client"],
           "by": "remediator",
@@ -384,7 +384,7 @@
         },
         {
           "i": 28,
-          "t": 7823,
+          "t": 7850,
           "name": "m4trix:run.completed",
           "channels": ["main", "work", "client"],
           "by": "network",
@@ -400,62 +400,62 @@
         {
           "lane": "triage",
           "name": "plan",
-          "start": 6,
-          "end": 1010
+          "start": 11,
+          "end": 1014
         },
         {
           "lane": "triage",
           "name": "questions",
-          "start": 1013,
-          "end": 1364
+          "start": 1017,
+          "end": 1369
         },
         {
           "lane": "logs",
           "name": "query",
-          "start": 1371,
-          "end": 1874
+          "start": 1377,
+          "end": 1880
         },
         {
           "lane": "metrics",
           "name": "query",
-          "start": 1373,
-          "end": 2025
+          "start": 1380,
+          "end": 2032
         },
         {
           "lane": "deploys",
           "name": "query",
-          "start": 1376,
-          "end": 1927
+          "start": 1383,
+          "end": 1934
         },
         {
           "lane": "logs",
           "name": "summarize",
-          "start": 2576,
-          "end": 3178
+          "start": 2584,
+          "end": 3185
         },
         {
           "lane": "metrics",
           "name": "summarize",
-          "start": 2927,
-          "end": 3528
+          "start": 2934,
+          "end": 3535
         },
         {
           "lane": "deploys",
           "name": "summarize",
-          "start": 3230,
-          "end": 3831
+          "start": 3236,
+          "end": 3837
         },
         {
           "lane": "remediator",
           "name": "chooseRollback",
-          "start": 3840,
-          "end": 4843
+          "start": 3844,
+          "end": 4847
         },
         {
           "lane": "remediator",
           "name": "explain",
-          "start": 6404,
-          "end": 7821
+          "start": 6413,
+          "end": 7840
         }
       ],
       "invocations": [
@@ -463,255 +463,255 @@
           "lane": "auditLog",
           "channel": "main",
           "trigger": 0,
-          "start": 5,
-          "end": 6
+          "start": 10,
+          "end": 12
         },
         {
           "lane": "triage",
           "channel": "main",
           "trigger": 0,
-          "start": 5,
-          "end": 1369
+          "start": 10,
+          "end": 1374
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 1,
-          "start": 1015,
-          "end": 1016
+          "start": 1021,
+          "end": 1021
         },
         {
           "lane": "logs",
           "channel": "work",
           "trigger": 2,
-          "start": 1369,
-          "end": 3180
+          "start": 1375,
+          "end": 3187
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 2,
-          "start": 1370,
-          "end": 1372
+          "start": 1376,
+          "end": 1378
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 3,
+          "start": 1379,
+          "end": 1381
         },
         {
           "lane": "metrics",
           "channel": "work",
           "trigger": 3,
-          "start": 1372,
-          "end": 3531
+          "start": 1379,
+          "end": 3537
         },
         {
           "lane": "auditLog",
           "channel": "work",
-          "trigger": 3,
-          "start": 1373,
-          "end": 1375
+          "trigger": 4,
+          "start": 1382,
+          "end": 1383
         },
         {
           "lane": "deploys",
           "channel": "work",
           "trigger": 4,
-          "start": 1375,
-          "end": 3834
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 4,
-          "start": 1376,
-          "end": 1376
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 5,
-          "start": 1877,
-          "end": 1878
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 6,
-          "start": 1929,
-          "end": 1930
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 7,
-          "start": 2028,
-          "end": 2028
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 8,
-          "start": 2577,
-          "end": 2577
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 9,
-          "start": 2929,
-          "end": 2930
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 10,
-          "start": 3181,
-          "end": 3183
-        },
-        {
-          "lane": "findings",
-          "channel": "work",
-          "trigger": 10,
-          "start": 3181,
-          "end": 3183
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 11,
-          "start": 3231,
-          "end": 3231
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 12,
-          "start": 3532,
-          "end": 3533
-        },
-        {
-          "lane": "findings",
-          "channel": "work",
-          "trigger": 12,
-          "start": 3532,
-          "end": 3533
-        },
-        {
-          "lane": "findings",
-          "channel": "work",
-          "trigger": 13,
-          "start": 3835,
+          "start": 1382,
           "end": 3838
         },
         {
           "lane": "auditLog",
           "channel": "work",
+          "trigger": 5,
+          "start": 1883,
+          "end": 1883
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 6,
+          "start": 1937,
+          "end": 1937
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 7,
+          "start": 2034,
+          "end": 2035
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 8,
+          "start": 2586,
+          "end": 2587
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 9,
+          "start": 2937,
+          "end": 2937
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 10,
+          "start": 3188,
+          "end": 3190
+        },
+        {
+          "lane": "findings",
+          "channel": "work",
+          "trigger": 10,
+          "start": 3188,
+          "end": 3190
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 11,
+          "start": 3238,
+          "end": 3239
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 12,
+          "start": 3539,
+          "end": 3540
+        },
+        {
+          "lane": "findings",
+          "channel": "work",
+          "trigger": 12,
+          "start": 3539,
+          "end": 3540
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
           "trigger": 13,
-          "start": 3836,
-          "end": 3837
+          "start": 3839,
+          "end": 3841
+        },
+        {
+          "lane": "findings",
+          "channel": "work",
+          "trigger": 13,
+          "start": 3839,
+          "end": 3843
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 14,
-          "start": 3839,
-          "end": 3840
+          "start": 3843,
+          "end": 3844
         },
         {
           "lane": "remediator",
           "channel": "work",
           "trigger": 14,
-          "start": 3839,
-          "end": 7822
+          "start": 3843,
+          "end": 7841
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 15,
-          "start": 4847,
-          "end": 4848
+          "start": 4853,
+          "end": 4853
         },
         {
           "lane": "auditLog",
           "channel": "main",
           "trigger": 16,
-          "start": 5752,
-          "end": 5752
+          "start": 5761,
+          "end": 5761
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 17,
-          "start": 6998,
-          "end": 6998
+          "start": 7010,
+          "end": 7011
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 18,
-          "start": 7089,
-          "end": 7089
+          "start": 7104,
+          "end": 7104
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 19,
-          "start": 7181,
-          "end": 7181
+          "start": 7196,
+          "end": 7197
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 20,
-          "start": 7271,
-          "end": 7272
+          "start": 7288,
+          "end": 7289
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 21,
-          "start": 7363,
-          "end": 7364
+          "start": 7381,
+          "end": 7381
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 22,
-          "start": 7454,
-          "end": 7454
+          "start": 7472,
+          "end": 7472
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 23,
-          "start": 7545,
-          "end": 7546
+          "start": 7563,
+          "end": 7564
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 24,
-          "start": 7638,
-          "end": 7638
+          "start": 7655,
+          "end": 7656
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 25,
-          "start": 7729,
-          "end": 7729
+          "start": 7748,
+          "end": 7749
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 26,
-          "start": 7822,
-          "end": 7822
+          "start": 7842,
+          "end": 7844
         }
       ]
     },
     "denied": {
-      "duration": 7152,
+      "duration": 7167,
       "events": [
         {
           "i": 0,
-          "t": 1,
+          "t": 3,
           "name": "user-message",
           "channels": ["main"],
           "by": "you",
@@ -723,7 +723,7 @@
         },
         {
           "i": 1,
-          "t": 1006,
+          "t": 1009,
           "name": "plan",
           "channels": ["work", "client"],
           "by": "triage",
@@ -739,7 +739,7 @@
         },
         {
           "i": 2,
-          "t": 1359,
+          "t": 1363,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -752,7 +752,7 @@
         },
         {
           "i": 3,
-          "t": 1361,
+          "t": 1366,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -765,7 +765,7 @@
         },
         {
           "i": 4,
-          "t": 1363,
+          "t": 1368,
           "name": "investigate",
           "channels": ["work", "client"],
           "by": "triage",
@@ -778,7 +778,7 @@
         },
         {
           "i": 5,
-          "t": 1863,
+          "t": 1869,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "logs",
@@ -791,7 +791,7 @@
         },
         {
           "i": 6,
-          "t": 1917,
+          "t": 1922,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -804,7 +804,7 @@
         },
         {
           "i": 7,
-          "t": 2014,
+          "t": 2021,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -817,7 +817,7 @@
         },
         {
           "i": 8,
-          "t": 2565,
+          "t": 2572,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "logs",
@@ -831,7 +831,7 @@
         },
         {
           "i": 9,
-          "t": 2917,
+          "t": 2923,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -845,7 +845,7 @@
         },
         {
           "i": 10,
-          "t": 3166,
+          "t": 3174,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "logs",
@@ -858,7 +858,7 @@
         },
         {
           "i": 11,
-          "t": 3218,
+          "t": 3224,
           "name": "tool-call",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -872,7 +872,7 @@
         },
         {
           "i": 12,
-          "t": 3520,
+          "t": 3525,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "metrics",
@@ -885,7 +885,7 @@
         },
         {
           "i": 13,
-          "t": 3819,
+          "t": 3827,
           "name": "finding",
           "channels": ["work", "client"],
           "by": "deploys",
@@ -898,7 +898,7 @@
         },
         {
           "i": 14,
-          "t": 3821,
+          "t": 3830,
           "name": "findings-ready",
           "channels": ["work"],
           "by": "findings",
@@ -923,7 +923,7 @@
         },
         {
           "i": 15,
-          "t": 4823,
+          "t": 4834,
           "name": "approval-requested",
           "channels": ["client"],
           "by": "remediator",
@@ -936,7 +936,7 @@
         },
         {
           "i": 16,
-          "t": 5728,
+          "t": 5736,
           "name": "approval-resolved",
           "channels": ["main"],
           "by": "you",
@@ -948,7 +948,7 @@
         },
         {
           "i": 17,
-          "t": 6323,
+          "t": 6332,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -960,7 +960,7 @@
         },
         {
           "i": 18,
-          "t": 6415,
+          "t": 6425,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -972,7 +972,7 @@
         },
         {
           "i": 19,
-          "t": 6507,
+          "t": 6516,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -984,7 +984,7 @@
         },
         {
           "i": 20,
-          "t": 6598,
+          "t": 6609,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -996,7 +996,7 @@
         },
         {
           "i": 21,
-          "t": 6689,
+          "t": 6700,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1008,7 +1008,7 @@
         },
         {
           "i": 22,
-          "t": 6781,
+          "t": 6793,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1020,7 +1020,7 @@
         },
         {
           "i": 23,
-          "t": 6873,
+          "t": 6885,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1032,7 +1032,7 @@
         },
         {
           "i": 24,
-          "t": 6966,
+          "t": 6977,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1044,7 +1044,7 @@
         },
         {
           "i": 25,
-          "t": 7059,
+          "t": 7069,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1056,7 +1056,7 @@
         },
         {
           "i": 26,
-          "t": 7150,
+          "t": 7161,
           "name": "chunk",
           "channels": ["client"],
           "by": "remediator",
@@ -1068,7 +1068,7 @@
         },
         {
           "i": 27,
-          "t": 7152,
+          "t": 7164,
           "name": "answer",
           "channels": ["client"],
           "by": "remediator",
@@ -1080,7 +1080,7 @@
         },
         {
           "i": 28,
-          "t": 7152,
+          "t": 7167,
           "name": "m4trix:run.completed",
           "channels": ["main", "work", "client"],
           "by": "network",
@@ -1096,62 +1096,62 @@
         {
           "lane": "triage",
           "name": "plan",
-          "start": 1,
-          "end": 1003
+          "start": 4,
+          "end": 1007
         },
         {
           "lane": "triage",
           "name": "questions",
-          "start": 1004,
-          "end": 1357
+          "start": 1008,
+          "end": 1360
         },
         {
           "lane": "logs",
           "name": "query",
-          "start": 1361,
-          "end": 1862
+          "start": 1365,
+          "end": 1867
         },
         {
           "lane": "metrics",
           "name": "query",
-          "start": 1362,
-          "end": 2013
+          "start": 1367,
+          "end": 2020
         },
         {
           "lane": "deploys",
           "name": "query",
-          "start": 1363,
-          "end": 1916
+          "start": 1370,
+          "end": 1921
         },
         {
           "lane": "logs",
           "name": "summarize",
-          "start": 2564,
-          "end": 3165
+          "start": 2571,
+          "end": 3173
         },
         {
           "lane": "metrics",
           "name": "summarize",
-          "start": 2916,
-          "end": 3519
+          "start": 2922,
+          "end": 3524
         },
         {
           "lane": "deploys",
           "name": "summarize",
-          "start": 3217,
-          "end": 3818
+          "start": 3224,
+          "end": 3826
         },
         {
           "lane": "remediator",
           "name": "chooseRollback",
-          "start": 3821,
-          "end": 4822
+          "start": 3830,
+          "end": 4831
         },
         {
           "lane": "remediator",
           "name": "explain",
-          "start": 5729,
-          "end": 7150
+          "start": 5736,
+          "end": 7161
         }
       ],
       "invocations": [
@@ -1159,246 +1159,246 @@
           "lane": "auditLog",
           "channel": "main",
           "trigger": 0,
-          "start": 1,
-          "end": 1
+          "start": 4,
+          "end": 5
         },
         {
           "lane": "triage",
           "channel": "main",
           "trigger": 0,
-          "start": 1,
-          "end": 1359
+          "start": 4,
+          "end": 1363
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 1,
-          "start": 1007,
-          "end": 1007
+          "start": 1010,
+          "end": 1011
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 2,
-          "start": 1360,
-          "end": 1361
+          "start": 1364,
+          "end": 1366
         },
         {
           "lane": "logs",
           "channel": "work",
           "trigger": 2,
-          "start": 1360,
-          "end": 3166
+          "start": 1364,
+          "end": 3174
+        },
+        {
+          "lane": "auditLog",
+          "channel": "work",
+          "trigger": 3,
+          "start": 1367,
+          "end": 1368
         },
         {
           "lane": "metrics",
           "channel": "work",
           "trigger": 3,
-          "start": 1361,
-          "end": 3520
-        },
-        {
-          "lane": "auditLog",
-          "channel": "work",
-          "trigger": 3,
-          "start": 1362,
-          "end": 1362
+          "start": 1367,
+          "end": 3525
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 4,
-          "start": 1363,
-          "end": 1364
+          "start": 1370,
+          "end": 1370
         },
         {
           "lane": "deploys",
           "channel": "work",
           "trigger": 4,
-          "start": 1363,
-          "end": 3819
+          "start": 1370,
+          "end": 3827
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 5,
-          "start": 1863,
-          "end": 1864
+          "start": 1869,
+          "end": 1870
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 6,
-          "start": 1917,
-          "end": 1917
+          "start": 1923,
+          "end": 1923
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 7,
-          "start": 2014,
-          "end": 2014
+          "start": 2022,
+          "end": 2022
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 8,
-          "start": 2565,
-          "end": 2565
+          "start": 2573,
+          "end": 2573
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 9,
-          "start": 2918,
-          "end": 2918
+          "start": 2923,
+          "end": 2924
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 10,
-          "start": 3167,
-          "end": 3168
+          "start": 3176,
+          "end": 3177
         },
         {
           "lane": "findings",
           "channel": "work",
           "trigger": 10,
-          "start": 3167,
-          "end": 3168
+          "start": 3176,
+          "end": 3177
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 11,
-          "start": 3218,
-          "end": 3218
+          "start": 3226,
+          "end": 3227
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 12,
-          "start": 3521,
-          "end": 3521
+          "start": 3527,
+          "end": 3528
         },
         {
           "lane": "findings",
           "channel": "work",
           "trigger": 12,
-          "start": 3521,
-          "end": 3521
+          "start": 3527,
+          "end": 3528
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 13,
-          "start": 3820,
-          "end": 3820
+          "start": 3828,
+          "end": 3829
         },
         {
           "lane": "findings",
           "channel": "work",
           "trigger": 13,
-          "start": 3820,
-          "end": 3821
+          "start": 3828,
+          "end": 3830
         },
         {
           "lane": "auditLog",
           "channel": "work",
           "trigger": 14,
-          "start": 3821,
-          "end": 3822
+          "start": 3830,
+          "end": 3830
         },
         {
           "lane": "remediator",
           "channel": "work",
           "trigger": 14,
-          "start": 3821,
-          "end": 7151
+          "start": 3830,
+          "end": 7163
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 15,
-          "start": 4824,
-          "end": 4824
+          "start": 4834,
+          "end": 4835
         },
         {
           "lane": "auditLog",
           "channel": "main",
           "trigger": 16,
-          "start": 5729,
-          "end": 5730
+          "start": 5737,
+          "end": 5737
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 17,
-          "start": 6324,
-          "end": 6324
+          "start": 6333,
+          "end": 6334
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 18,
-          "start": 6416,
-          "end": 6417
+          "start": 6425,
+          "end": 6426
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 19,
-          "start": 6508,
-          "end": 6508
+          "start": 6517,
+          "end": 6518
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 20,
-          "start": 6598,
-          "end": 6598
+          "start": 6609,
+          "end": 6610
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 21,
-          "start": 6689,
-          "end": 6690
+          "start": 6700,
+          "end": 6701
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 22,
-          "start": 6781,
-          "end": 6782
+          "start": 6796,
+          "end": 6796
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 23,
-          "start": 6873,
-          "end": 6874
+          "start": 6885,
+          "end": 6886
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 24,
-          "start": 6966,
-          "end": 6967
+          "start": 6977,
+          "end": 6977
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 25,
-          "start": 7059,
-          "end": 7059
+          "start": 7069,
+          "end": 7070
         },
         {
           "lane": "auditLog",
           "channel": "client",
           "trigger": 26,
-          "start": 7151,
-          "end": 7152
+          "start": 7163,
+          "end": 7165
         }
       ]
     }

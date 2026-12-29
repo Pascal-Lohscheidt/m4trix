@@ -410,7 +410,7 @@ describe('strict emit validation', () => {
     const aggregator = EventAggregator.of('aggregator')
       .listensTo([start])
       .emits([answer])
-      .mapToEmit(({ emit }) => {
+      .logic(({ emit }) => {
         emit(untyped(note.make({ from: 'aggregator' })));
       });
     const network = AgentNetwork.setup(({ mainChannel, registerAgent }) => {

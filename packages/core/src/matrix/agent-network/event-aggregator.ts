@@ -28,7 +28,7 @@ type AnyEmitWhen = (ctx: any) => boolean | Promise<boolean>;
 
 /**
  * An agent that waits for enough events before it acts: `emitWhen` decides on every event it
- * listens to (usually from the run's history or a fold), `mapToEmit` acts once it says yes. Both
+ * listens to (usually from the run's history or a fold), `logic` acts once it says yes. Both
  * get the context any agent's logic gets, and the result is an ordinary agent.
  *
  * ```ts
@@ -39,7 +39,7 @@ type AnyEmitWhen = (ctx: any) => boolean | Promise<boolean>;
  *     const parts = (await history.run()).filter(PartDone.is);
  *     return parts[2]?.meta.eventId === triggerEvent.meta.eventId; // this one is the third
  *   })
- *   .mapToEmit(({ emit }) => emit(AllDone.make({})));
+ *   .logic(({ emit }) => emit(AllDone.make({})));
  * ```
  *
  * Ask whether *this* event completes the set, not whether the set is complete: events are stored
@@ -111,7 +111,7 @@ export class EventAggregator<
   }
 
   /**
-   * Adds context folds that `emitWhen` and `mapToEmit` read through `ctx.folds`, by name.
+   * Adds context folds that `emitWhen` and `logic` read through `ctx.folds`, by name.
    * Accumulates; rejects what `AgentBuilder.folds` rejects (views included).
    */
   folds<const Folds extends ReadonlyArray<AnyContextFold>>(
@@ -130,7 +130,7 @@ export class EventAggregator<
   }
 
   /** What to do once `emitWhen` said yes, usually to emit one event. Returns the finished agent. */
-  mapToEmit(
+  logic(
     fn: (ctx: AggregatorContext<TListensTo, TEmits, TDeps, TTools, TFolds>) => void | Promise<void>,
   ): Agent<unknown, TriggerEventOf<TListensTo>, EmitPayload<TEmits>, TDeps, TTools, TFolds> {
     return this.#agent

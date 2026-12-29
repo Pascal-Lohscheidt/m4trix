@@ -279,14 +279,14 @@ With `config`, the layer is a copy of the object you give to `make`. An instance
 
 ## EventAggregator
 
-An agent that acts only when it has seen enough. `emitWhen` is asked for every event, and when it says yes, `mapToEmit` is called:
+An agent that acts only when it has seen enough. `emitWhen` is asked for every event, and when it says yes, `logic` is called:
 
 <Snippet file="guides/patterns/join.ts" region="join" title="editor.ts" />
 
 | Method | |
 |--------|---|
 | `.emitWhen(fn)` | Returns `true` when it is time. Without it, it always is |
-| `.mapToEmit(fn)` | What to do then. Returns the finished agent, so call it last |
+| `.logic(fn)` | What to do then, usually emit one event. Returns the finished agent, so call it last |
 | `.listensTo`, `.emits`, `.dependsOn`, `.tools`, `.folds` | As for an agent |
 
 Both functions get [what an agent's logic gets](#logicfn). Pass the result to `registerAgent`.
@@ -310,7 +310,7 @@ All options are optional: `triggerEvent`, `emit`, `ask`, `run`, `start`, `inbox`
 
 ## Reading an agent
 
-`getName()`, `getListensToEvents()`, `getEmits()`, `getTools()`, `getDependencyLayers()`, `getFolds()`, `getConcurrency()`, `getParallel()` and `getAfterCrash()` return what an agent was built with, for tools of your own. `getEmits()` includes what its tools emit. `getId()` is the same as `getName()`.
+`getId()`, `getListensTo()`, `getEmits()`, `getTools()`, `getDependencyLayers()`, `getFolds()`, `getConcurrency()`, `getParallel()` and `getAfterCrash()` return what an agent was built with, for tools of your own. `getId()` is its name. `getListensTo()` and `getEmits()` give definitions, and `getEmits()` includes what its tools emit.
 
 ## See also
 

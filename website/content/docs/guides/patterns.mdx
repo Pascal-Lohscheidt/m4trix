@@ -81,7 +81,7 @@ When nobody asks, use an `EventAggregator` to make one event of several: an agen
 - **Look only up to the trigger.** The aggregator handles `finding` and `critique` one at a time, but by the time it handles the first, both may be stored. Cutting history at the trigger means only the invocation for whichever part arrives second sees both, so `report` is emitted exactly once.
 - **Durable events only.** [Transient](../api-reference/agent-network-event.md#transient-events) events never reach history, so don't join on them.
 
-`emitWhen` decides whether it is time, and `mapToEmit` emits the event. The same works with a plain agent: `listensTo([Finding, Critique])` and the same history check in its logic.
+`emitWhen` decides whether it is time, and `logic` emits the event. The same works with a plain agent: `listensTo([Finding, Critique])` and the same history check in its logic.
 
 ## Retries
 

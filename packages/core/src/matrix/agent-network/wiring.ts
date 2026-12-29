@@ -83,15 +83,19 @@ type Registration = {
 
 const quote = (names: ReadonlyArray<string>): string => names.map((n) => `"${n}"`).join(', ');
 
+/** The names of the events that `agent` listens to; none for one that takes every event. */
+export const listenedNames = (agent: AnyAgent): readonly string[] =>
+  (agent.getListensTo?.() ?? []).map((event) => event.name);
+
 /** Whether `agent` takes `event`, by its name or as it takes every event. */
-const listensTo = (agent: AnyAgent, event: string): boolean => {
-  const names = agent.getListensTo?.() ?? [];
+export const listensTo = (agent: AnyAgent, event: string): boolean => {
+  const names = listenedNames(agent);
   return names.length === 0 || names.includes(event);
 };
 
 /** `agent "<name>" (listens to …; emits …)`: its name, and what helps to find it in the code. */
 function describeAgent(agent: AnyAgent): string {
-  const listens = agent.getListensTo?.() ?? [];
+  const listens = listenedNames(agent);
   const emits = agent.getEmits?.().map((e) => e.name);
   const parts = [`listens to ${listens.length > 0 ? quote(listens) : 'every event'}`];
   if (emits) parts.push(`emits ${emits.length > 0 ? quote(emits) : 'nothing'}`);
@@ -130,7 +134,7 @@ export function declaredEventDefinitions(network: AgentNetwork): DeclaredEventDe
   }
   for (const { agent } of network.getAgentRegistrations().values()) {
     const id = agent.getId();
-    add(agent.getListensToEvents?.(), `listened to by agent "${id}"`);
+    add(agent.getListensTo?.(), `listened to by agent "${id}"`);
     add(agent.getEmits?.(), `emitted by agent "${id}"`);
     for (const fold of agent.getFolds?.() ?? []) {
       add(foldEventDefinitions(fold), `handled by fold "${fold.name}"`);
@@ -286,7 +290,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       registrations.some(
         (other) =>
           listensOn(other, event, main) &&
-          (other !== reg || other.agent.getListensTo?.().includes(event) === true),
+          (other !== reg || listenedNames(other.agent).includes(event)),
       ));
   /** `agent`, and the agents that publish where it does: those that came with its tools, or theirs. */
   const speakersOf = (agent: AnyAgent): ReadonlySet<AnyAgent> => {
@@ -394,7 +398,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       });
       continue;
     }
-    const listens = reg.agent.getListensTo?.() ?? [];
+    const listens = listenedNames(reg.agent);
     if (listens.length === 0) continue;
     const channels = reg.subscribedTo.map((c) => c.name as string);
     let blocked = 0;
@@ -506,7 +510,7 @@ export function validateWiring(network: AgentNetwork): NetworkValidationResult {
       .map(({ name }) => name),
   );
   for (const { agent } of all) {
-    for (const event of agent.getListensTo?.() ?? []) {
+    for (const event of listenedNames(agent)) {
       if (!last.has(event)) continue;
       warnings.push({
         code: 'terminal-event-listener',

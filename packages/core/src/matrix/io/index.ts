@@ -38,7 +38,7 @@ export {
   type ProxyEventMeta,
   type ProxyExposeContext,
   type ProxyPrincipalOptions,
-  type PublishInboundOptions,
+  type PublishOptions,
   type PublishTarget,
   registerCustomProxy,
   registerSSEStream,

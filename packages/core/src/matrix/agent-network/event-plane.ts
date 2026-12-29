@@ -144,6 +144,7 @@ import type {
 } from './stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 import { isFencedError, RunFencedError } from './stores/run-ledger.js';
+import { listenedNames } from './wiring.js';
 
 export type { Envelope, RunMeta } from './envelope.js';
 export {
@@ -2386,7 +2387,7 @@ export const startAgents = (
       const attached: AttachedAgent = {
         agent: reg.agent,
         agentId,
-        listensTo: reg.agent.getListensTo?.() ?? [],
+        listensTo: listenedNames(reg.agent),
         subscribedTo: new Set([...reg.subscribedTo, tasks].map((channel) => channel.name)),
         tasks,
         publishesTo: reg.isBrought ? undefined : reg.publishesTo,

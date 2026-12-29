@@ -69,8 +69,8 @@ export interface AnyAgent {
   getId(): string;
   // biome-ignore lint/suspicious/noExplicitAny: needed for builder pattern
   invoke(options?: any): Promise<void>;
-  /** Event names this agent listens to. Empty = listen to all. */
-  getListensTo?(): readonly string[];
+  /** Definitions of the events this agent listens to. Absent or empty = every event. */
+  getListensTo?(): ReadonlyArray<EventDef>;
   /** Dependency layer definitions declared by this agent */
   getDependencyLayers?(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>>;
   /** Max concurrent invocations across runs. Absent or `Infinity` = uncapped. */
@@ -86,8 +86,6 @@ export interface AnyAgent {
    * (`network.validate()`); agents without it are left out of the emit-related checks.
    */
   getEmits?(): ReadonlyArray<EventDef>;
-  /** Definitions of the events this agent listens to. */
-  getListensToEvents?(): ReadonlyArray<EventDef>;
   /**
    * Emitted events that only answer an `ask` or a `run` (`.emits([...], { reply: true })`): the
    * wiring check does not report them as unconsumed.

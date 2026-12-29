@@ -303,7 +303,7 @@ describe('EventTransport', () => {
 
       expect(error).toBeInstanceOf(AskTimeoutError);
       expect(error._tag).toBe('AskTimeoutError');
-      expect((error as AskTimeoutError).timeout).toBe('10 millis');
+      expect((error as AskTimeoutError).timeoutMs).toBe(10);
     });
   });
 

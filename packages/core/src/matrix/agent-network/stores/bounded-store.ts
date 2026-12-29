@@ -19,9 +19,9 @@ export class StoreTimeoutError extends Error {
   constructor(
     /** What the store was asked: the name of the method, such as `readContext`. */
     readonly call: string,
-    readonly timeoutMillis: number,
+    readonly timeoutMs: number,
   ) {
-    super(`The store did not answer "${call}" within ${timeoutMillis}ms`);
+    super(`The store did not answer "${call}" within ${timeoutMs}ms`);
     this.name = 'StoreTimeoutError';
   }
 }
@@ -42,9 +42,9 @@ export const lateAnswerTo = (error: unknown): Promise<unknown> | undefined =>
  * those it throws at once as rejections.
  */
 export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): AgentNetworkStore {
-  const timeoutMillis = someMillisOf(timeout, 'AgentNetwork.setup: storeTimeout');
+  const timeoutMs = someMillisOf(timeout, 'AgentNetwork.setup: storeTimeout');
   // More than a timer can wait, and than anybody does.
-  if (timeoutMillis > LONGEST_TIMER) return store;
+  if (timeoutMs > LONGEST_TIMER) return store;
 
   const bounded =
     <Args extends unknown[], Answer>(call: string, ask: (...args: Args) => Promise<Answer>) =>
@@ -53,10 +53,10 @@ export function boundStore(store: AgentNetworkStore, timeout: Duration.Input): A
       const answer = ask(...args);
       const tooLate = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          const error = new StoreTimeoutError(call, timeoutMillis);
+          const error = new StoreTimeoutError(call, timeoutMs);
           late.set(error, answer);
           reject(error);
-        }, timeoutMillis);
+        }, timeoutMs);
         // A run keeps the process alive while it goes on. When it is over, nobody waits for these.
         if (call === 'append' || call.startsWith('runs.')) letGoOfTimer(timer);
       });

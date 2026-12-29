@@ -1,6 +1,7 @@
 import { Effect, type Schema as S } from 'effect';
 import * as Duration from 'effect/Duration';
 import type { EventEnvelope } from '../agent-builder.js';
+import { toMillis } from '../duration.js';
 import type { AgentNetworkEventDef } from './agent-network-event.js';
 import type { Envelope } from './envelope.js';
 
@@ -138,13 +139,16 @@ export class AskFailedError extends Error {
 export class AskTimeoutError extends Error {
   readonly _tag = 'AskTimeoutError' as const;
 
+  readonly timeoutMs: number;
+
   constructor(
     /** The event nobody answered. */
     readonly eventName: string,
-    readonly timeout: Duration.Input,
+    timeout: Duration.Input,
   ) {
     super(`No reply to ${JSON.stringify(eventName)} within ${formatDuration(timeout)}`);
     this.name = 'AskTimeoutError';
+    this.timeoutMs = toMillis(timeout);
   }
 }
 

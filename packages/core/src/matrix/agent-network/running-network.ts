@@ -64,7 +64,7 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
    * outside waits. Default 16. It says nothing about who reads events (`plane.subscribe`, a
    * stream): readers hold back nobody.
    */
-  capacity?: number;
+  mailboxCapacity?: number;
   /**
    * Carries on the runs of a process that is gone: it crashed, was killed, or was silent for longer
    * than its `lease` (see `AgentNetwork.setup`). On by default, in every app whose store other
@@ -296,7 +296,7 @@ export function startNetwork<TDeps extends LayerDef>(
     const store = network.getBoundedStore();
     const plane = yield* createEventPlane({
       network: anyNetwork,
-      capacity: options?.capacity,
+      capacity: options?.mailboxCapacity,
       store,
       networkTracer,
       limits,

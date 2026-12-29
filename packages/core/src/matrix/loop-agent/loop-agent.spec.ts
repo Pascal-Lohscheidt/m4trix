@@ -64,7 +64,7 @@ describe('LoopAgent.of', () => {
     const support = LoopAgent.of('support', { model, tools: [find], dependsOn: [Clock] });
 
     expect(support.getId()).toBe('support');
-    expect(support.getListensTo?.()).toEqual(['chat.user-message', 'chat.approval-decided']);
+    expect(support.getListensTo?.()).toEqual([UserMessage, ApprovalDecided]);
     expect(support.getDependencyLayers().map(({ name }) => name)).toEqual(['Clock', 'Database']);
     expectTypeOf(support.getDependencyLayers()).toEqualTypeOf<
       ReadonlyArray<typeof Clock | typeof Database>

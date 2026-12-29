@@ -48,7 +48,7 @@ export const editor = EventAggregator.of('editor')
     const drafts = await draftsUpTo(history, triggerEvent);
     return drafts.some(Finding.is) && drafts.some(Critique.is);
   })
-  .mapToEmit(async ({ history, triggerEvent, emit }) => {
+  .logic(async ({ history, triggerEvent, emit }) => {
     const drafts = await draftsUpTo(history, triggerEvent);
     const finding = drafts.find(Finding.is);
     const critique = drafts.find(Critique.is);

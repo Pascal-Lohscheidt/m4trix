@@ -67,6 +67,7 @@ import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
 import { type FirstRun, joinRun, ledgerKeyOf } from './start-once.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
+import { listensTo } from './wiring.js';
 
 type StartRequest = {
   /** Who starts the run, for messages: `app.start`. */
@@ -228,10 +229,7 @@ const principalIdOf = ({ principalId }: RunData): { principalId?: string } =>
 /** True when an agent listens to `event` on the channel `main`: only then it can start a run. */
 function hasListener(network: AgentNetwork, main: ConfiguredChannel, event: string): boolean {
   for (const { agent, subscribedTo } of network.getAgentRegistrations().values()) {
-    const listensTo = agent.getListensTo?.() ?? [];
-    // Without `.listensTo(...)` it gets every event.
-    const listens = listensTo.length === 0 || listensTo.includes(event);
-    if (listens && subscribedTo.some(({ name }) => name === main.name)) return true;
+    if (listensTo(agent, event) && subscribedTo.some(({ name }) => name === main.name)) return true;
   }
   return false;
 }

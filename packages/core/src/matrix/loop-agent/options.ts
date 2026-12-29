@@ -4,7 +4,7 @@ import type { ConversationState } from '../chat/conversation.js';
 import type { ModelMessagesOptions } from '../chat/model-messages.js';
 import type { DependencyLayerDef, LayersFromDeps } from '../dependency-layer.js';
 import type { ChatModel, ModelAssistantMessage, ModelRequest } from '../model/chat-model.js';
-import type { RetryOptions } from '../model/retry.js';
+import type { ModelRetryOptions } from '../model/retry.js';
 import type { Principal } from '../principal.js';
 import type { AnyToolDefinition, ToolDeps, ToolSchema } from '../tool.js';
 import type { ToolSource } from '../tool-source.js';
@@ -171,7 +171,7 @@ type Settings<TLayers, TOutput extends S.Constraint> = Pick<
    * How often a failed model call is tried again (see `withRetry`). `false` for never, other than
    * once without the reasoning when the provider refuses that.
    */
-  readonly retry?: RetryOptions | false;
+  readonly retry?: ModelRetryOptions | false;
   /**
    * The answer is a value of this schema (an `S.Struct`) instead of text. Read it with `outputOf`.
    * The model has three tries, then the run fails with a `LoopAgentOutputError`.
@@ -210,7 +210,7 @@ export type LoopConfig = Settings<never, S.Constraint> & {
   readonly name: string;
   readonly maxSteps: number;
   readonly contextTokens: number;
-  readonly retry: RetryOptions | false;
+  readonly retry: ModelRetryOptions | false;
   /** What to ask before every model call. The other tools belong to the agent. */
   readonly sources:
     | LoopAgentTools

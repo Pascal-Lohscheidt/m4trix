@@ -100,7 +100,7 @@ A warning you expect can be turned off with `{ wiring: { ignore: ['unconsumed-ev
 - **Conversations do not wait for each other.** A slow model call in one holds up no other. To limit that, there is [`.concurrency(n)`](agent.md#concurrencylimit). The runs of one conversation [take turns](running-network.md#when-the-conversation-is-busy).
 - **Emits keep their order.** What an agent emits is published in that order. A durable event is stored before anybody gets it.
 - **A waiting agent handles nothing else.** While it waits in `ask`, the events that come for it in this run have to wait. So it cannot answer itself. `.parallel(n)` leaves room for `n - 1` more.
-- **Too many events.** Up to `capacity` events (default 16) wait for an agent in a run. When it is full, events from outside have to wait. Agents never do: their events queue up, and `maxEvents` is the limit. A transient event then takes the place of the oldest transient one, or is dropped.
+- **Too many events.** Up to [`mailboxCapacity`](running-network.md#options-of-start) events (default 16) wait for an agent in a run. When it is full, events from outside have to wait. Agents never do: their events queue up, and `maxEvents` is the limit. A transient event then takes the place of the oldest transient one, or is dropped.
 - **After the end** of a run, events that still wait are dropped.
 
 ## Event history and stores

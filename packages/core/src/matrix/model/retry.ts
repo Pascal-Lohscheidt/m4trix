@@ -1,4 +1,5 @@
-import { LONGEST_TIMER } from '../duration.js';
+import type * as Duration from 'effect/Duration';
+import { LONGEST_TIMER, toMillis } from '../duration.js';
 import { describeCause } from '../tool-errors.js';
 import type { ChatModel, ModelCallOptions, ModelPart, ModelRequest } from './chat-model.js';
 import { ModelError } from './model-error.js';
@@ -6,23 +7,25 @@ import { isRefusedRequest, isRetryableError, retryAfterMs } from './provider-err
 import { readParts } from './read-parts.js';
 import { withoutAnyReasoning } from './reasoning.js';
 
-export type RetryOptions = {
+/** How a model is called again (`withRetry`, and `retry` of a loop agent). */
+export type ModelRetryOptions = {
   /**
    * How many times to call the model, the first time included. Default 3. The one call without the
    * earlier reasoning (see `withRetry`) comes on top.
    */
   readonly attempts?: number;
   /**
-   * Milliseconds before the first retry; each one after waits twice as long. Up to half of it is
-   * taken away at random, so that many callers do not come back at once. Default 1000. When the
-   * provider says how long to wait (`retry-after`), that counts instead.
+   * The wait before the first retry, such as `'2 seconds'`, or a number of milliseconds; each one
+   * after waits twice as long. Up to half of it is taken away at random, so that many callers do
+   * not come back at once. Default one second. When the provider says how long to wait
+   * (`retry-after`), that counts instead.
    */
-  readonly delay?: number;
+  readonly delay?: Duration.Input;
   /**
-   * The longest wait, in milliseconds. A provider that asks for more is not called again: its
-   * error is thrown right away, so that a fallback or the user can go on. Default 60000.
+   * The longest wait. A provider that asks for more is not called again: its error is thrown right
+   * away, so that a fallback or the user can go on. Default one minute.
    */
-  readonly maxDelay?: number;
+  readonly maxDelay?: Duration.Input;
   /** Which errors are worth a retry. Default `isRetryableError`. */
   readonly retryable?: (error: unknown) => boolean;
   /** Told about every retry before the wait, e.g. to log it. */
@@ -55,16 +58,14 @@ export type ModelRetry = {
  * const model = withFallback(withRetry(claude), withRetry(gpt, { attempts: 2 }));
  * ```
  */
-export function withRetry(model: ChatModel, options: RetryOptions = {}): ChatModel {
-  const { attempts = 3, delay = 1000, maxDelay = 60_000, onRetry } = options;
+export function withRetry(model: ChatModel, options: ModelRetryOptions = {}): ChatModel {
+  const { attempts = 3, onRetry } = options;
   const retryable = options.retryable ?? isRetryableError;
   if (!Number.isInteger(attempts) || attempts < 1) {
     throw new RangeError(`withRetry: attempts must be a whole number from 1; got ${attempts}.`);
   }
-  if (!(delay >= 0)) throw new RangeError(`withRetry: delay must be 0 or more; got ${delay}.`);
-  if (!(maxDelay >= 0)) {
-    throw new RangeError(`withRetry: maxDelay must be 0 or more; got ${maxDelay}.`);
-  }
+  const delay = waitOf('delay', options.delay ?? '1 second');
+  const maxDelay = waitOf('maxDelay', options.maxDelay ?? '1 minute');
 
   return {
     id: model.id,
@@ -96,6 +97,15 @@ export function withRetry(model: ChatModel, options: RetryOptions = {}): ChatMod
       });
     },
   };
+}
+
+/** The option in milliseconds. */
+function waitOf(name: 'delay' | 'maxDelay', wait: Duration.Input): number {
+  const millis = toMillis(wait);
+  if (millis >= 0) return millis;
+  throw new RangeError(
+    `withRetry: ${name} must be a duration such as '2 seconds'; got ${String(wait)}.`,
+  );
 }
 
 /** `model`, which gets `request` whatever it is asked: the one without reasoning. */

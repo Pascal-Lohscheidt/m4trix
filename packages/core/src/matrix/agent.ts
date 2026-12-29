@@ -294,8 +294,8 @@ export class Agent<
     return all.filter((def, i) => all.findIndex((other) => other.name === def.name) === i);
   }
 
-  /** Definitions of the events this agent listens to. */
-  getListensToEvents(): ReadonlyArray<EventDef> {
+  /** The events this agent listens to. Empty: every event. */
+  getListensTo(): ReadonlyArray<EventDef> {
     return this.#definition.listensTo;
   }
 
@@ -319,10 +319,6 @@ export class Agent<
     const { listensTo, emits, tools } = this.#definition;
     const all = [...listensTo, ...emits, ...tools.flatMap((tool) => tool.emitEvents)];
     return [...new Set(all.filter((event) => event.transient).map((event) => event.name))];
-  }
-
-  getListensTo(): readonly string[] {
-    return this.#definition.listensTo.map((event) => event.name);
   }
 
   getDependencyLayers(): ReadonlyArray<DependencyLayerDef<string, unknown, S.Constraint>> {
@@ -457,13 +453,11 @@ export class Agent<
     if (standaloneFailure) throw standaloneFailure.error;
   }
 
-  /** What identifies the agent in its network, errors, metrics and traces: its name. */
+  /**
+   * What identifies the agent in its network, errors, metrics and traces: the name given with
+   * `Agent.of(name)` or `.produce(params, { name })`.
+   */
   getId(): string {
-    return this.#definition.name;
-  }
-
-  /** The name given with `Agent.of(name)` or `.produce(params, { name })`. */
-  getName(): string {
     return this.#definition.name;
   }
 }

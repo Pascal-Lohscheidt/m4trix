@@ -141,6 +141,16 @@ describe('withRetry', () => {
       expect(passed).toBe(1700);
     });
 
+    test('as long as durations say', async () => {
+      const model = failing(httpError(500), 4);
+      const options = { attempts: 4, delay: '2 seconds', maxDelay: { seconds: 5 } } as const;
+      expect(await elapsed(complete(withRetry(model, options), request))).toBe(2000 + 4000 + 5000);
+
+      const asked = failing(httpError(429, { 'retry-after': '61' }), 2);
+      const patient = { attempts: 2, maxDelay: '2 minutes' } as const;
+      expect(await elapsed(complete(withRetry(asked, patient), request))).toBe(61_000);
+    });
+
     test('a second before the first retry by default', async () => {
       expect(await elapsed(complete(withRetry(failing(httpError(500), 3)), request))).toBe(3000);
     });
@@ -287,7 +297,9 @@ describe('withRetry', () => {
     [{ attempts: 1.5 }, /attempts/],
     [{ delay: -1 }, /delay/],
     [{ delay: Number.NaN }, /delay/],
+    [{ delay: 'soon' as '1 second' }, /delay .*'2 seconds'; got soon/],
     [{ maxDelay: -1 }, /maxDelay/],
+    [{ maxDelay: { seconds: Number.NaN } }, /maxDelay/],
   ])('refuses %o', (options, message) => {
     expect(() => withRetry(scripted(), options)).toThrow(RangeError);
     expect(() => withRetry(scripted(), options)).toThrow(message);

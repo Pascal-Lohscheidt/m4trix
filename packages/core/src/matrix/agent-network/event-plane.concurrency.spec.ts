@@ -201,7 +201,7 @@ describe('event plane concurrency', () => {
     });
 
     const program = Effect.gen(function* () {
-      const { plane } = yield* network.startScoped({ capacity: 2 });
+      const { plane } = yield* network.startScoped({ mailboxCapacity: 2 });
       // Job 1 is taken and held; job 2 and one tick fill the mailbox.
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* Effect.promise(() => until(() => seen.length === 1));
@@ -280,7 +280,7 @@ describe('event plane concurrency', () => {
     );
 
     const program = Effect.gen(function* () {
-      const { plane } = yield* network.startScoped({ capacity: 1 });
+      const { plane } = yield* network.startScoped({ mailboxCapacity: 1 });
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 1 }));
       yield* Effect.promise(() => until(() => seen.length === 1));
       yield* plane.publish(main, job.makeBound(meta('run-a'), { n: 2 }));
@@ -449,7 +449,7 @@ describe('event plane concurrency', () => {
     });
 
     const program = Effect.gen(function* () {
-      const { plane } = yield* network.startScoped({ capacity: 2 });
+      const { plane } = yield* network.startScoped({ mailboxCapacity: 2 });
       yield* plane.publish(main, job.makeBound(meta('run-1'), { n: 0 }));
       yield* Effect.promise(() => until(() => seen.length >= 6));
     });

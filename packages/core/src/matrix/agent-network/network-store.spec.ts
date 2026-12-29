@@ -312,7 +312,7 @@ describe('network store', () => {
       expect((error as Error).message).toMatch(/limit/);
     });
 
-    test('aggregators read history in emitWhen and mapToEmit', async () => {
+    test('aggregators read history in emitWhen and logic', async () => {
       const calls: Array<{ hook: string; run: string[] }> = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, createChannel, registerAgent, endsOn }) => {
@@ -325,10 +325,10 @@ describe('network store', () => {
               calls.push({ hook: 'emitWhen', run: (await history.run()).map((e) => e.name) });
               return true;
             })
-            .mapToEmit(async ({ history, emit }) => {
+            .logic(async ({ history, emit }) => {
               expectTypeOf(history).toEqualTypeOf<EventHistory>();
               const page = await history.context({ limit: 1 });
-              calls.push({ hook: 'mapToEmit', run: page.events.map((e) => e.name) });
+              calls.push({ hook: 'logic', run: page.events.map((e) => e.name) });
               emit(answerEvent.make({ text: 'summary' }));
             });
           registerAgent(aggregator).subscribe(mainChannel).publishTo(client);
@@ -351,7 +351,7 @@ describe('network store', () => {
 
       expect(calls).toEqual([
         { hook: 'emitWhen', run: ['request'] },
-        { hook: 'mapToEmit', run: ['request'] },
+        { hook: 'logic', run: ['request'] },
       ]);
     });
 
@@ -553,7 +553,7 @@ describe('network store', () => {
           const aggregator = EventAggregator.of('aggregator')
             .listensTo([requestEvent])
             .emits([tokenEvent, answerEvent])
-            .mapToEmit(({ emit }) => {
+            .logic(({ emit }) => {
               emit(tokenEvent.make({ delta: 'x' }));
               emit(answerEvent.make({ text: 'x' }));
             });

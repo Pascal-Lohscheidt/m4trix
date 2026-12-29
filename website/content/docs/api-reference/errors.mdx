@@ -39,7 +39,7 @@ When an agent fails with the `RunEndedError` of a run it began, that error is th
 |-------|------|--------|
 | what the agent threw, or gave to `fail` | `agent-error` | |
 | [`EmitValidationError`](#emitvalidationerror) | `invalid-emit` | |
-| `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMillis`, `awaited`: the events it waited for |
+| `RunTimeoutError` | `idle-timeout`, `max-duration` | `kind`, `timeoutMs`, `awaited`: the events it waited for |
 | `RunLimitExceededError` | `limit-exceeded` | `limit`, `max` |
 | `NetworkStoreError` | `store-error` | `eventName`, and as `cause` the error of the store, or a [`StoreTimeoutError`](#stores) |
 | `RunAbandonedError` | `abandoned` | The server of the run stopped in the middle, or was silent for too long, and no other one [can carry it on](../guides/crash-recovery.md#when-a-run-fails-after-a-crash). The message says why |
@@ -51,7 +51,7 @@ Two more you only see in a [tracer](types-advanced.md#networktracer) or a stream
 | Error | When | Fields |
 |-------|------|--------|
 | `AskFailedError` | [`ask`](agent.md#ask): an agent failed while it worked on the request | `eventName` of the request, `agentId`, `trigger`: the event it was handling, and as `cause` what it threw |
-| `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeout` |
+| `AskTimeoutError` | [`ask`](agent.md#ask) got no answer within its `timeout` | `eventName`, `timeoutMs` |
 | `AgentAbortedError` | The run ended while the agent waited: in `ask`, in `run`, or to [read the conversation](../concepts/context.md) with what it emitted | `runStatus`: how it ended |
 | `AgentParamsError` | [`.produce(params)`](agent.md#produceparams-options) got params that do not fit | `issues` |
 | `FoldCompactionError` | `folds.<name>.compact()` got a state that does not fit its schema, or the fold [cannot be compacted](../concepts/context.md#compaction) | `foldName`, `reason` (`invalid-state`, `unsupported`), `cause` |
@@ -116,5 +116,5 @@ All but the first give their body with `toJSON()`, so `Response.json(error)` is 
 
 | Error | When | Fields |
 |-------|------|--------|
-| `StoreTimeoutError` | `history`, `app.history` or a [fold](../concepts/context.md): the store [did not answer in time](stores.md#when-the-store-is-slow) | `call`: the method of the store, such as `readContext`; `timeoutMillis` |
+| `StoreTimeoutError` | `history`, `app.history` or a [fold](../concepts/context.md): the store [did not answer in time](stores.md#when-the-store-is-slow) | `call`: the method of the store, such as `readContext`; `timeoutMs` |
 | `RunFencedError` | A store with a [record of runs](stores.md#a-record-of-runs) refuses to write, because the run is over or belongs to another process by now. The network handles it, so you only see it when you call `store.runs` or `append` with a `guard` yourself | `runId` |

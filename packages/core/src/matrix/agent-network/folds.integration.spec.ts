@@ -239,7 +239,7 @@ describe('folds in a network', () => {
             .emits([Reply])
             .folds([Conversation])
             .emitWhen(async ({ folds }) => (await folds.conversation()).length > 0)
-            .mapToEmit(async ({ folds, emit }) => {
+            .logic(async ({ folds, emit }) => {
               sizes.push((await folds.conversation()).length);
               emit(Reply.make({ text: 'r' }));
             }),
@@ -561,7 +561,7 @@ describe('folds in a network', () => {
       expect(counts).toEqual([1, 2]);
     });
 
-    test("an aggregator's mapToEmit reads its own emits too", async () => {
+    test("an aggregator's logic reads its own emits too", async () => {
       const counts: number[] = [];
       const network = AgentNetwork.setup(
         ({ mainChannel, registerAgent, endsOn }) => {
@@ -570,7 +570,7 @@ describe('folds in a network', () => {
               .listensTo([UserPrompt])
               .emits([Step, Done])
               .folds([StepCount])
-              .mapToEmit(async ({ folds, emit }) => {
+              .logic(async ({ folds, emit }) => {
                 emit(Step.make({ n: 1 }));
                 counts.push(await folds.stepCount());
                 emit(Done.make({}));

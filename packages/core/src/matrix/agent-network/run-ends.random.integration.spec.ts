@@ -191,7 +191,7 @@ describe('random runs that nobody ends', () => {
   test.each(SEEDS)('are complete once all is done, and not before (seed %i)', async (seed) => {
     const random = randomFrom(seed);
     const { network, log, main } = createNetwork(random);
-    const app = await network.start({ capacity: random.oneOf([1, 2, 16]) });
+    const app = await network.start({ mailboxCapacity: random.oneOf([1, 2, 16]) });
     const { plane } = app;
     const api = app.expose(registerSSEStream());
     let taken = 0;
@@ -310,7 +310,7 @@ describe('random runs that nobody ends', () => {
       vi.useFakeTimers({ toFake: [...FAKED] });
       const random = randomFrom(seed);
       const { network, log, farewells } = createNetwork(random);
-      const app = await network.start({ capacity: random.oneOf([1, 2, 16]) });
+      const app = await network.start({ mailboxCapacity: random.oneOf([1, 2, 16]) });
       /** How long who cancelled a run waited for that. */
       const waits: number[] = [];
       const cut = new Set<string>();

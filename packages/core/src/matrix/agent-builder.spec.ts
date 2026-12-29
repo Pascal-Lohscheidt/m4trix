@@ -33,7 +33,7 @@ describe('AgentBuilder', () => {
 
     expect(Agent.of('agent').getLogic()).toBeUndefined();
     expect(builder.getLogic()).toBe(logic);
-    expect(builder.produce().getListensTo()).toEqual(['asked']);
+    expect(builder.produce().getListensTo()).toEqual([Asked]);
   });
 
   test('listensTo accumulates event types', () => {
@@ -152,7 +152,7 @@ describe('AgentBuilder', () => {
       .logic(() => Promise.resolve())
       .produce();
 
-    expect(agent.getListensTo()).toEqual(['task-requested']);
+    expect(agent.getListensTo()).toEqual([taskRequested]);
     expect(agent.getDependencyLayers()).toEqual([dbLayer]);
   });
 
@@ -205,7 +205,7 @@ describe('AgentBuilder', () => {
     }
     const aggregator = EventAggregator.of('aggregator')
       .tools(search, add)
-      .mapToEmit(() => {});
+      .logic(() => {});
     expect(aggregator.getTools()).toEqual([search, add]);
   });
 
@@ -302,7 +302,7 @@ describe('AgentBuilder', () => {
       });
 
     const agent = factory.produce({ tenantId: 'tenant-1' });
-    expect(agent.getListensTo()).toEqual(['task-requested']);
+    expect(agent.getListensTo()).toEqual([taskRequested]);
   });
 });
 
@@ -365,7 +365,7 @@ describe('AgentBuilder.logic', () => {
         expectTypeOf(triggerEvent).toEqualTypeOf<Envelope>();
         return true;
       })
-      .mapToEmit(({ triggerEvent }) => {
+      .logic(({ triggerEvent }) => {
         expectTypeOf(triggerEvent).toEqualTypeOf<Envelope>();
       });
     await aggregator.invoke({ triggerEvent: Asked.makeBound({}, { text: 'any' }) });

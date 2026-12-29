@@ -272,7 +272,7 @@ describe('.parallel(n)', () => {
     const network = networkOf(
       writer.parallel(2).logic(({ triggerEvent }) => work.write(triggerEvent.payload.n)),
     );
-    const app = await network.start({ capacity: 1 });
+    const app = await network.start({ mailboxCapacity: 1 });
     const published: number[] = [];
     const publishing = (async () => {
       for (let n = 0; n < 5; n++) {

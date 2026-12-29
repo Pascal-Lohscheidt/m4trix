@@ -464,15 +464,15 @@ export class RunTimeoutError extends Error {
 
   constructor(
     readonly kind: 'idle-timeout' | 'max-duration',
-    readonly timeoutMillis: number,
+    readonly timeoutMs: number,
     /** Names of the events that would have ended a run that timed out idle. */
     readonly awaited: readonly string[] = [],
   ) {
     const events = awaited.map((name) => JSON.stringify(name)).join(' or ');
     super(
       kind === 'idle-timeout'
-        ? `Nothing was left to do in the run for ${timeoutMillis}ms, and no ${events} had come to end it`
-        : `Run exceeded its maximum duration of ${timeoutMillis}ms`,
+        ? `Nothing was left to do in the run for ${timeoutMs}ms, and no ${events} had come to end it`
+        : `Run exceeded its maximum duration of ${timeoutMs}ms`,
     );
     this.name = 'RunTimeoutError';
   }

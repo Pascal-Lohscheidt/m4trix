@@ -118,7 +118,7 @@ export const findings = EventAggregator.of('findings')
     const all = (await history.run()).filter(Finding.is);
     return all[2]?.meta.eventId === triggerEvent.meta.eventId;
   })
-  .mapToEmit(async ({ history, emit }) => {
+  .logic(async ({ history, emit }) => {
     const all = (await history.run()).filter(Finding.is);
     emit(FindingsReady.make({ findings: all.map((event) => event.payload) }));
   });

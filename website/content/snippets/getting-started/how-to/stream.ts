@@ -45,7 +45,7 @@ const joinChunks = EventAggregator.of('join-chunks')
   .listensTo([Chunk])
   .emits([Message])
   .emitWhen(({ triggerEvent }) => triggerEvent.payload.last)
-  .mapToEmit(async ({ history, emit }) => {
+  .logic(async ({ history, emit }) => {
     const chunks = (await history.run()).filter(Chunk.is);
     emit(Message.make({ text: chunks.map((chunk) => chunk.payload.text).join('') }));
   });

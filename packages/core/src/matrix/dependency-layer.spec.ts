@@ -243,7 +243,7 @@ describe('DependencyLayer', () => {
 
     const aggregator = EventAggregator.of('b')
       .dependsOn(Db, Shout, Mail)
-      .mapToEmit(({ layers }) => {
+      .logic(({ layers }) => {
         expectTypeOf(layers.Shout).toEqualTypeOf<(text: string) => string>();
         expectTypeOf(layers.Mail.config).toEqualTypeOf<{ readonly from: string }>();
       });
