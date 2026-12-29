@@ -2,7 +2,7 @@ import { isReport } from '../agent-network/child-ended.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { parseSseEventId } from '../agent-network/event-position.js';
 import { storeKeyOf } from '../agent-network/history.js';
-import { goingOnIn, isOpenIn, waitingIn, wireEnvelope } from '../agent-network/plane-internals.js';
+import { goingOnIn, recordsIn, waitingIn, wireEnvelope } from '../agent-network/plane-internals.js';
 import { runUnavailableEnvelope } from '../agent-network/run-lifecycle.js';
 import type { Conversation } from '../agent-network/run-registry.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
@@ -72,11 +72,20 @@ export async function goingOnElsewhere(
   events: ReadonlyArray<StoredEvent>,
   here: ReadonlyArray<string>,
 ): Promise<string[]> {
-  const isOpen = isOpenIn(plane);
-  if (!isOpen) return [];
-  const unknown = goingOn(events.slice(-NEWEST)).filter((runId) => !here.includes(runId));
-  const answers = await Promise.all(unknown.map((runId) => isOpen({ ...idsOf(chat), runId })));
-  return unknown.filter((_, at) => answers[at]);
+  const recordOf = recordsIn(plane);
+  if (!recordOf) return [];
+  const newest = events.slice(-NEWEST);
+  // Those begun in one may have said so much in the chat since that nothing of its own is among them.
+  const parents = newest.flatMap(({ meta }) => meta.parentRunId ?? []);
+  /** The run itself, or the one that it was begun in, when that goes on elsewhere. */
+  const openWith = async (runId: string): Promise<string[]> => {
+    if (here.includes(runId)) return [];
+    const run = await recordOf({ ...idsOf(chat), runId });
+    if (run?.parentRunId !== undefined) return openWith(run.parentRunId);
+    return run?.open ? [runId] : [];
+  };
+  const found = [...new Set([...goingOn(newest), ...parents])].map(openWith);
+  return [...new Set((await Promise.all(found)).flat())];
 }
 
 /**
@@ -106,7 +115,7 @@ export function chatStreams(
     const events = await app.history({ ...chat, runId }).run();
     if (!goingOn(events).includes(runId)) return undefined;
     // It ends, or has ended a moment ago: that is among the events of the stream.
-    const isKnown = (await isOpenIn(app.plane)?.({ ...idsOf(chat), runId })) !== undefined;
+    const isKnown = (await recordsIn(app.plane)?.({ ...idsOf(chat), runId })) !== undefined;
     return isKnown ? undefined : (events[0] as StoredEvent).meta;
   };
 
@@ -116,11 +125,11 @@ export function chatStreams(
       const own = goingOnIn(app.plane, chat.contextId, chat.principal?.id);
       const inLine = allInLine(app, chat);
       const here = own.map(({ runId }) => runId);
-      const isOpen = isOpenIn(app.plane);
-      const newest = isOpen ? await app.history(chat).context({ limit: NEWEST }) : { events: [] };
+      const recordOf = recordsIn(app.plane);
+      const newest = recordOf ? await app.history(chat).context({ limit: NEWEST }) : { events: [] };
       const [elsewhere, answers] = await Promise.all([
         goingOnElsewhere(app, chat, newest.events, here),
-        Promise.all(inLine.map(({ meta }) => isOpen?.({ ...idsOf(chat), runId: meta.runId }))),
+        Promise.all(inLine.map(({ meta }) => recordOf?.({ ...idsOf(chat), runId: meta.runId }))),
       ]);
       // Another server may have had one that waits here. This one finds that out when its turn comes.
       const begunBefore = inLine.filter((_, at) => answers[at] !== undefined);

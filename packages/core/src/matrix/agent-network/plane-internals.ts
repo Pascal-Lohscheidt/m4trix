@@ -223,7 +223,7 @@ export type PlaneInternals = {
   /** See `RunRegistry`. */
   readonly whereTo: RunRegistry['whereTo'];
   /** See `RunPlaces`. */
-  readonly isOpen: RunPlaces['isOpen'];
+  readonly recordOf: RunPlaces['recordOf'];
   /** See `RunPlaces`. */
   readonly takerOf: RunPlaces['takerOf'];
   /** See `RunPlaces`. */
@@ -571,8 +571,9 @@ export const goingOnIn = (
   ...conversation: Parameters<PlaneInternals['goingOnIn']>
 ): ReturnType<PlaneInternals['goingOnIn']> => internalsOf(plane).goingOnIn(...conversation);
 
-/** @internal What tells whether a run goes on, in whichever process (see `RunPlaces.isOpen`). */
-export const isOpenIn = (plane: EventPlane): PlaneInternals['isOpen'] => internalsOf(plane).isOpen;
+/** @internal What tells whether a run goes on, in whichever process (see `RunPlaces.recordOf`). */
+export const recordsIn = (plane: EventPlane): PlaneInternals['recordOf'] =>
+  internalsOf(plane).recordOf;
 
 /**
  * @internal The run that has the event with which `run` was to begin, in whichever process that is, if

@@ -313,11 +313,15 @@ export type RunPlaces = {
     options?: { readonly isOver?: boolean },
   ) => Promise<RunElsewhere | undefined> | undefined;
   /**
-   * Whether the ledger says that the run goes on, in whichever process, also when nobody has it as
-   * its process has just died. `undefined` for one that it does not know. Not there when no other
-   * process has the store.
+   * What the ledger says of the run: it is `open` as long as it goes on, in whichever process, also
+   * when nobody has it as its process has just died. `undefined` for one that it does not know. Not
+   * there when no other process has the store.
    */
-  readonly isOpen: ((run: RunMeta & Conversation) => Promise<boolean | undefined>) | undefined;
+  readonly recordOf:
+    | ((
+        run: RunMeta & Conversation,
+      ) => Promise<Pick<RunRecord, 'open' | 'parentRunId'> | undefined>)
+    | undefined;
   /**
    * The run that has taken the event which the run `run` was to begin with, if another process says
    * so. `undefined` at once when no other process has the store. Without `startId`, the id of that
@@ -1457,7 +1461,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
       ? createReadersElsewhere({ ledger, leaseMs, beatMs: askAgainMs })
       : undefined,
     reach: (run, app, how) => (ledger.durable ? reach(run, app, how) : undefined),
-    isOpen: ledger.durable ? async (run) => (await recordOf(run))?.open : undefined,
+    recordOf: ledger.durable ? recordOf : undefined,
     takerOf: (run, startId) => (ledger.durable ? takerOf(run, startId) : undefined),
     keepFromBeginning: (run, app) => (ledger.durable ? keepFromBeginning(run, app) : undefined),
     inspect: async () => ({
