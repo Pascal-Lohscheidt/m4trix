@@ -272,6 +272,7 @@ export interface AgentNetworkStore {
     append(key: AgentNetworkStoreKey, event: StoredEvent, guard?: RunGuard): Promise<void>;
     deleteContext?(key: AgentNetworkStoreKey): Promise<void>;
     readContext(key: AgentNetworkStoreKey, options?: ReadContextOptions): Promise<EventPage>;
+    readEnds?(keys: readonly AgentNetworkStoreKey[]): Promise<ReadonlyArray<string | undefined>>;
     readLatest?(key: AgentNetworkStoreKey, names: readonly string[]): Promise<{
         readonly event: StoredEvent;
         readonly cursor: string;
@@ -2273,6 +2274,8 @@ export interface PostgresStore extends AgentNetworkStore {
         readonly olderThan: PostgresStoreAge;
     }): Promise<number>;
     // (undocumented)
+    readEnds: NonNullable<AgentNetworkStore['readEnds']>;
+    // (undocumented)
     readLatest: NonNullable<AgentNetworkStore['readLatest']>;
     // (undocumented)
     readonly runs: RunLedger;
@@ -2532,6 +2535,7 @@ export type RunFn<TEvent = never> = <const TUntil extends AwaitedEvents>(event: 
 export type RunGuard = {
     readonly runId: string;
     readonly epoch?: number;
+    readonly owner?: string;
 };
 
 // @public
@@ -2716,7 +2720,6 @@ export type RunQueuedPayload = {
 export type RunRecord = RunRef & {
     readonly open: boolean;
     readonly group: string;
-    readonly owner: string;
     readonly abandoned: boolean;
     readonly crashes: number;
     readonly rootRunId: string;
@@ -2743,6 +2746,7 @@ export type RunRef = {
     readonly key: AgentNetworkStoreKey;
     readonly runId: string;
     readonly epoch: number;
+    readonly owner: string;
 };
 
 // @public
