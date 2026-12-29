@@ -342,7 +342,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
     const toolCallId = inQuery(request, 'call');
     const stopped = toolCallId
       ? await cancelAll(running, chat, await tasksOf(running, chat, toolCallId))
-      : await stopTurns(running, chat, new URL(request.url).searchParams.getAll('run'));
+      : await stopTurns(running, chat, runsInQuery(request));
     if (!stopped) throw new ExposeRunNotFoundError();
     return Response.json(CANCELLED_BODY);
   });
@@ -427,6 +427,16 @@ const inQuery = (request: Request, name: string): string | undefined =>
   new URL(request.url).searchParams.get(name) || undefined;
 
 const chatInQuery = (request: Request): string | undefined => inQuery(request, 'chat');
+
+/** How many runs one request may name to stop them: each may be a question to the store. */
+const MAX_RUN_IDS = 100;
+
+const runsInQuery = (request: Request): string[] => {
+  const runIds = new URL(request.url).searchParams.getAll('run');
+  if (runIds.length <= MAX_RUN_IDS) return runIds;
+  const message = `Expected at most ${MAX_RUN_IDS} ids of runs`;
+  throw new ExposeValidationError([{ path: 'run', message }]);
+};
 
 /** A call is decided once. Of an id that is too long for a key, its two ends name it. */
 function keyOfDecision({ name, payload }: Sent): string | undefined {

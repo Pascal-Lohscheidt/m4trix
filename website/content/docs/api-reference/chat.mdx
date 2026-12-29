@@ -29,12 +29,12 @@ It returns `GET`, `POST` and `DELETE` for a route file of Next.js, and `fetch`, 
 | `GET ?chat=42` with `Accept: text/event-stream` | [The stream of the whole chat](#the-stream-of-the-whole-chat) |
 | `POST ?chat=42` with an event | Starts a run with a [`UserMessage` or an `ApprovalDecided`](../guides/loop-agent.md#an-agent-of-your-own), and [streams](io-adapters.md#wire-format) it. With `Accept: application/json` there is no stream, but a [202](io-adapters.md#start-without-a-stream) as soon as the server has the event. `run` in the query is an id for the run that the page has chosen. With the header [`Idempotency-Key`](io-adapters.md#send-a-request-again), the event counts once, however often it is sent |
 | `POST ?chat=42` with `Last-Event-ID` | [Goes on](io-adapters.md#resuming-a-stream-last-event-id) with a run |
-| `DELETE ?chat=42` | Stops what goes on and what waits in the chat, or only the run named by `run`. For several runs, `run` may be there several times. [Tasks in the background](../guides/loop-agent.md#sub-agents-in-the-background) go on |
+| `DELETE ?chat=42` | Stops what goes on and what waits in the chat, or only the run named by `run`. For several runs, `run` may be there up to 100 times. [Tasks in the background](../guides/loop-agent.md#sub-agents-in-the-background) go on |
 | `DELETE ?chat=42&call=…` | Stops only the task that this tool call has begun in the background. `call` is its `toolCallId` |
 
 | Status | Body | When |
 |--------|------|------|
-| 400 | `{ "error": "invalid_request", "issues": […] }` | No id of a chat, or an event that does not fit |
+| 400 | `{ "error": "invalid_request", "issues": […] }` | No id of a chat, an event that does not fit, or more than 100 times `run` |
 | 401, or what `auth` says | the `message`, as text | `auth` refused |
 | 403 | `{ "error": "cross_origin", "message": … }` | It came from a [page on another origin](io-adapters.md#pages-on-another-origin), and not as JSON |
 | 404 | `{ "error": "run_not_found" }` | Nothing to go on with or to stop, for this user |

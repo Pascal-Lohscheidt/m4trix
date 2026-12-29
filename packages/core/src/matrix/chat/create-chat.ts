@@ -1080,7 +1080,8 @@ export function createChat({ url, follow: isFollowing, ...options }: CreateChatO
         }
       }
       for (const [runId, hasBegun] of going) if (hasBegun) known.push(runId);
-      if (known.length > 0) all.push(stopAll(known));
+      // The server takes no more ids at once.
+      while (known.length > 0) all.push(stopAll(known.splice(0, 100)));
       ring();
       update();
       return toldBySnapshot(Promise.all(all).then(() => {}));

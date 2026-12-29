@@ -214,6 +214,42 @@ describe('chatEndpoint', () => {
       expect((await stream).names).toContain('m4trix:run.completed');
       expect((await ask('DELETE')).status).toBe(404);
     });
+
+    test('DELETE takes the ids of 100 runs, and looks up none of more', async () => {
+      let asked = 0;
+      const store = new Proxy(createInMemoryNetworkStore(), {
+        get: (all, name) => {
+          const it = Reflect.get(all, name);
+          if (typeof it !== 'function') return it;
+          return (...args: unknown[]) => {
+            asked += 1;
+            return it.apply(all, args);
+          };
+        },
+      });
+      const { ask, send, endpoint } = await serve([half().turn], {}, [], store);
+      const { seen } = await eventsOf(
+        await send(userMessage('Hi'), { run: 'run-1' }),
+        'chat.user-message',
+      );
+      expect(seen).toHaveLength(1);
+      const stop = (count: number) => {
+        const runs = Array.from({ length: count }, (_, index) => `&run=run-${count - index}`);
+        return endpoint.fetch(new Request(`${api}?chat=42${runs.join('')}`, { method: 'DELETE' }));
+      };
+      const before = asked;
+
+      const refused = await stop(101);
+
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({
+        error: 'invalid_request',
+        issues: [{ path: 'run', message: 'Expected at most 100 ids of runs' }],
+      });
+      expect(asked).toBe(before);
+      expect((await stop(100)).status).toBe(200);
+      expect((await ask('DELETE')).status).toBe(404);
+    });
   });
 
   test('a run id is taken once, also after a restart', async () => {

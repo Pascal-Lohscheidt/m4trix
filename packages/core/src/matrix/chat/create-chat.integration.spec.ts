@@ -387,6 +387,22 @@ describe('createChat', () => {
       expect(two.lines()).toEqual(['user: And now?', expect.stringContaining('(cancelled)')]);
     });
 
+    test('stops all that a page can have sent: one run, and 100 messages that wait', async () => {
+      const { openPage } = await open(() => ({ text: 'Never.', waitFor: gate().opened }));
+      const { chat, untilStatus } = openPage();
+      await Promise.all(Array.from({ length: 101 }, (_, index) => chat.send(`Message ${index}`)));
+      const waiting = ({ messages } = chat.getSnapshot()) =>
+        messages.filter((it) => it.role === 'user' && it.isWaiting);
+      expect(waiting()).toHaveLength(100);
+
+      await chat.stop();
+
+      await untilStatus('ready');
+      expect(waiting()).toEqual([]);
+      expect(chat.getSnapshot()).not.toHaveProperty('error');
+      expect(waiting(await reloaded({ openPage }))).toEqual([]);
+    });
+
     test('does nothing when nothing goes on', async () => {
       const { openPage, line } = await open([]);
       const { chat, untilStatus } = openPage();

@@ -32,7 +32,7 @@ For a network of your own, it is an option of `registerSSEStream`. **It gets an 
 | Agents and tools | Get it as `principal`, with all its fields |
 | Events | Carry its id in `meta.principalId` |
 | Streams | A stream has only events of its principal, that of a [whole conversation](streaming.md#one-stream-for-a-whole-chat) too |
-| Stopping and answering a run | Only its principal can. For everybody else the run does not exist |
+| Stopping and answering a run | Only its principal can. Everybody else gets a 404, as for a run that does not exist. Only a request that is to start a run with the same `runId` shows that it is taken: it gets a 409. So choose ids at random, as `createChat` does |
 
 ## Use the claims
 
