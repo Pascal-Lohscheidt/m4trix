@@ -187,8 +187,8 @@ export function reportingTo(
 
 /**
  * Tells the conversation a detached run was begun in that it is over, when an agent listens to that.
- * Succeeds with `true` once one has it, or nobody wants it; with `false` when none ever will have it
- * from this process.
+ * Succeeds with `told` once one has it, or nobody wants it; with `untold` when none ever will have it
+ * from this process; with `left` when another process may still tell it, if that is not gone before.
  */
 export function reportEnd(
   own: {
@@ -198,11 +198,11 @@ export function reportEnd(
   },
   origin: DetachedOrigin,
   ended: EndedRun,
-): Effect.Effect<boolean> {
+): Effect.Effect<'told' | 'left' | 'untold'> {
   const { internals, begin } = own;
   const { meta, principal, outcome, answer } = ended;
   if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) {
-    return Effect.succeed(true);
+    return Effect.succeed('told');
   }
   const { channels, begun } = reportingTo(origin, principal, own);
   const about = describe(meta, ended.event, origin);
@@ -231,7 +231,13 @@ export function reportEnd(
     },
   ).pipe(
     Effect.orDie,
-    Effect.map((isTold) => isTold || isDeleted(internals.runInfo(report.meta.runId)?.outcome)),
+    Effect.map((isBegun) => {
+      const { runId } = report.meta;
+      const run = internals.runInfo(runId);
+      if (isDeleted(run?.outcome)) return 'told';
+      if (run?.earlier?.runId === runId) return 'left';
+      return isBegun ? 'told' : 'untold';
+    }),
   );
 }
 

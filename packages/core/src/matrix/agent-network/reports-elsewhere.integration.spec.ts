@@ -160,6 +160,20 @@ describe('the end of a detached run', () => {
     expectNoWarning();
   });
 
+  it('is told once by the other process, which has it from its own and has found it, too', async () => {
+    const { one, run, line, since, expectNoWarning } = await endedBuild();
+    line.cut();
+    // It is for whoever finds what is still to be told.
+    await soon(vi.waitFor(() => expect(waitingIn(one)).toBe(2), { timeout: MINUTE }));
+    one.calls.open('1');
+    await soon(run.outcome());
+    expect(await since()).toEqual([
+      ...['said 1', 'child.ended completed', 'rang completed a', 'run.completed'],
+    ]);
+    await soon(one.expectNothingLeft());
+    expectNoWarning();
+  });
+
   it('is left to the other process when its own is stopped', async () => {
     const { one, builder, run, since, expectNoWarning } = await endedBuild();
     await soon(builder.app.stop());
@@ -194,6 +208,25 @@ describe('the end of a detached run', () => {
       ...['run.recovered', 'said 1'],
       ...['child.ended completed', 'rang completed a', 'run.completed'],
     ]);
+  });
+
+  it('is told by its own process when that has left it to the other one, which is stopped', async () => {
+    let isRefused = false;
+    const refuse = (store: AgentNetworkStore): AgentNetworkStore =>
+      connectionTo(store, (call, goOn) =>
+        isRefused && call === 'runs.open' ? Promise.reject(new Error('no')) : goOn(),
+      );
+    const { one, builder, since, expectNoWarning } = await endedBuild('a', { wrap: refuse });
+    isRefused = true;
+    await until(() => expect(waitingIn(builder)).toBe(0));
+    isRefused = false;
+    await soon(one.app.stop());
+    await soon(vi.waitFor(async () => expect(await since()).toHaveLength(4), { timeout: MINUTE }));
+    expect(await since()).toEqual([
+      ...['run.cancelled', 'child.ended completed', 'rang completed a', 'run.completed'],
+    ]);
+    await soon(builder.expectAllOver());
+    expectNoWarning();
   });
 
   it('is told where the run was when the other process is stopped', async () => {

@@ -166,6 +166,9 @@ export function createAbandonedRuns(options: {
     foundBy: FoundBy | undefined,
     why?: string,
   ): Promise<void> => {
+    // Who reads a run without an app has no agents. Those of this process tell it, now or later.
+    const tellEnd: FoundBy['tellEnd'] =
+      foundBy?.tellEnd ?? (({ run }) => void reports.leave(run.runId));
     const ids = new Set(records.map(({ runId }) => runId));
     /** What is to be told of runs whose process had ended them, and was gone before the ledger knew. */
     const owedOf = new Map(
@@ -201,7 +204,7 @@ export function createAbandonedRuns(options: {
       const owed = reportIn(record.data);
       if (owed) {
         reports.takeOver(ownership, record, owed);
-        foundBy?.tellEnd(owed);
+        tellEnd(owed);
         continue;
       }
       if (!isOfRun(record)) {
@@ -212,7 +215,7 @@ export function createAbandonedRuns(options: {
       const data = record.data as RunData;
       // What became of a run that it began itself, this process has said already.
       const isTold = record.epoch === 1 || owedOf.has(runId);
-      const isToldOf = !isTold && data.origin !== undefined && foundBy !== undefined;
+      const isToldOf = !isTold && data.origin !== undefined;
       const { parentRunId } = record;
       const isInAnother = parentRunId !== undefined && ids.has(parentRunId);
       let ended: Awaited<ReturnType<typeof endOf>> | undefined;
@@ -229,11 +232,11 @@ export function createAbandonedRuns(options: {
               `${why ?? 'the process that had it is gone, or was silent for longer than its lease'}.`,
           );
         }
-        if (isToldOf) foundBy.tellEnd({ run: { runId, contextId: key.contextId }, result, data });
+        if (isToldOf) tellEnd({ run: { runId, contextId: key.contextId }, result, data });
         foundBy?.onEnded?.(record, outcome);
       });
       // The store may take it only later, and somebody may have to hear of it then.
-      if (isToldOf) foundBy.stayFor(ownership.settled(record));
+      if (isToldOf) foundBy?.stayFor(ownership.settled(record));
       await settling;
     }
   };

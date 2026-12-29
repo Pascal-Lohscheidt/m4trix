@@ -20,6 +20,19 @@ export const owedIdOf = (runId: string): string => `${PREFIX}${runId}`;
  */
 export type OwedReports = {
   /**
+   * The end of `run` is to be told, and this process does not know yet whether the ledger has that
+   * run: until it does, who cannot tell it tries again. Then comes one of the next three.
+   */
+  readonly expect: (
+    ownership: Ownership,
+    run: Pick<OwnedRun, 'key' | 'runId'> & { readonly data: RunData },
+    result: RunResult,
+  ) => void;
+  /** The ledger never had that run: nobody but this process can tell its end. */
+  readonly tellAlone: (runId: string) => void;
+  /** Another process has that run, and tells its end. */
+  readonly forget: (runId: string) => void;
+  /**
    * Has the ledger know that the end of `run` is to be told, before that is closed. To be called
    * again when it rejects: until then this process knows of it alone.
    */
@@ -55,13 +68,15 @@ type Entry = {
   record: RunRecord | undefined;
   /** It was told before the ledger knew of it. */
   isTold: boolean;
+  /** The ledger will never know of it. */
+  isAlone: boolean;
   /** No plane is there to tell it. */
   isLeft: boolean;
 };
 
 const newEntry = (ownership: Ownership, report: OwedReport, record?: RunRecord): Entry => ({
   ...{ ownership, report, record },
-  ...{ isTold: false, isLeft: false },
+  ...{ isTold: false, isAlone: false, isLeft: false },
 });
 
 export function createOwedReports(): OwedReports {
@@ -75,12 +90,32 @@ export function createOwedReports(): OwedReports {
     owed.delete(runId);
     await ownership.settle(record, () => ownership.close(record));
   };
+  const expect = (...[ownership, run, result]: Parameters<OwedReports['expect']>): Entry => {
+    const { key, runId, data } = run;
+    const report: OwedReport = { run: { runId, contextId: key.contextId }, result, data };
+    const entry = owed.get(runId) ?? newEntry(ownership, report);
+    owed.set(runId, entry);
+    return entry;
+  };
   return {
-    owe: async (ownership, { key, runId, epoch, data }, result) => {
+    expect: (ownership, run, result) => void expect(ownership, run, result),
+    tellAlone: (runId) => {
+      const entry = owed.get(runId);
+      if (!entry) return;
+      entry.isAlone = true;
+      if (entry.isTold) owed.delete(runId);
+    },
+    forget: (runId) => {
+      // What the ledger has of it is a record of its own, which may be lost, or not.
+      if (!owed.get(runId)?.record) owed.delete(runId);
+    },
+    owe: async (ownership, run, result) => {
+      const { key, runId, epoch, data } = run;
+      const entry = expect(ownership, run, result);
       // Who closes the run may have to do that twice, as an answer got lost: it may be closed by now,
       // and takes no child any more.
-      if (owed.get(runId)?.record) return;
-      const report: OwedReport = { run: { runId, contextId: key.contextId }, result, data };
+      if (entry.record) return;
+      const { report } = entry;
       const { version, start } = data;
       const marker: NewRun = {
         key,
@@ -93,16 +128,14 @@ export function createOwedReports(): OwedReports {
           report,
         },
       };
-      const entry = owed.get(runId) ?? newEntry(ownership, report);
-      owed.set(runId, entry);
       try {
         const { run } = await ownership.open(marker, lost(runId));
         entry.record = run;
         if (!run.open) owed.delete(runId);
         else if (entry.isTold) await close(runId, ownership, run);
       } catch (error) {
-        // Another process has the run, and tells its end.
-        if (isFencedError(error)) {
+        // Another process has the run, and tells its end, unless it is gone and this one has that.
+        if (isFencedError(error) && owed.get(runId) === entry) {
           owed.delete(runId);
           ownership.forget(marker);
         }
@@ -119,6 +152,7 @@ export function createOwedReports(): OwedReports {
       const entry = owed.get(runId);
       if (!entry) return;
       entry.isTold = true;
+      if (entry.isAlone) owed.delete(runId);
       if (entry.record) await close(runId, entry.ownership, entry.record);
     },
     tellWith: (tellEnd) => {

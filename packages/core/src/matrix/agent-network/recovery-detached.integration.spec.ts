@@ -20,6 +20,8 @@ import {
   wait,
   waitUntil,
 } from './recovery.spec-helper.js';
+import { runElsewhere } from './run-control.js';
+import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import type { OpenRun } from './stores/run-ledger.js';
 
@@ -287,6 +289,58 @@ describe('a detached run whose process is killed', () => {
     ]);
   }, 60_000);
 
+  it('is told of when the store has begun it, but did not say so before it was away', async () => {
+    const servers = deployment();
+    let isDown = false;
+    const line = connectionTo(servers.store, async (name, goOn, args) => {
+      if (isDown) throw new Error('the store is down');
+      const answer = await goOn();
+      isDown = storeCall(name, args).event === 'build';
+      if (isDown) throw new Error('the answer got lost');
+      return answer;
+    });
+    const { app, expectOver } = await startAlone(line);
+    const run = await app.start(Order.make({}), { contextId });
+    await soon(run.outcome());
+    await wait(10 * SECOND);
+    isDown = false;
+    await wait(120 * SECOND);
+    await expectOver(servers);
+  });
+
+  it('is told of once when the store begins it only after that', async () => {
+    const servers = deployment();
+    let arrive = (): void => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    const line = connectionTo(servers.store, async (name, goOn, args) => {
+      if (storeCall(name, args).event === 'build') await arrived;
+      return goOn();
+    });
+    const { app, expectOver } = await startAlone(line);
+    await app.start(Order.make({}), { contextId });
+    await waitUntil(async () => expect(await servers.log()).toContain('rang'));
+    expect(await servers.log('yard')).toEqual([]);
+    arrive();
+    await wait(60 * SECOND);
+    await expectOver(servers);
+  });
+
+  /** A process whose builds fail, as `line` does not store how they begin. */
+  async function startAlone(line: AgentNetworkStore) {
+    const start = { recovery: false } as const;
+    const { app, network, warn } = await startWith(line, shop('a'), { start });
+    const expectOver = async (servers: Deployment): Promise<void> => {
+      expect(await servers.log('yard')).toEqual(['build', 'run.failed']);
+      const log = await servers.log();
+      expect(log.slice(-3)).toEqual(['child.ended', 'rang', 'run.completed']);
+      expect(log.filter((name) => name === 'child.ended')).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(await network.getRunPlaces().inspect()).toEqual({ open: 0, inLine: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+    };
+    return { app, expectOver };
+  }
+
   /** A process that has ended a build, and dies before it could tell that. */
   async function endedOnly(servers: Deployment) {
     let isBuilding = false;
@@ -323,6 +377,32 @@ describe('a detached run whose process is killed', () => {
     await wait(60 * SECOND);
     expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
     expect(second.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['goes on', undefined],
+    ['is over', 'run.completed'],
+  ])('is told of by the app beside a reader who finds runs of that process while it %s', async (_, last) => {
+    const servers = deployment();
+    let isBuilding = false;
+    const first = await order(servers, {
+      dieAt: ({ name, event }) =>
+        isBuilding && name === 'runs.close' && event === last ? 'after' : undefined,
+    });
+    const other = await first.app.start(Build.make({ fails: false }), { contextId: 'other' });
+    isBuilding = true;
+    if (last) await first.dead();
+    else first.kill();
+    const second = await servers.start(shop('b'), { start: { recovery: false } });
+    // As the stream of a client does when `expose` was given no app.
+    const found = runElsewhere(second.network, undefined, {
+      runId: other.runId,
+      contextId: 'other',
+    });
+    void found.outcome();
+    await wait(120 * SECOND);
+    expect(await servers.log()).toEqual([...started, 'child.ended', 'rang', 'run.completed']);
+    expect(second.warn).toHaveBeenCalledTimes(last ? 1 : 2);
   });
 
   it('is not told of again by a process that had tried to, and was silent meanwhile', async () => {

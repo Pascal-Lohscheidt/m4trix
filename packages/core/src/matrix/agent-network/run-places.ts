@@ -895,6 +895,8 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     let isOpen = held !== undefined;
     let isAbandoned = false;
     let isLost = false;
+    /** The ledger did not have it when it was over here. */
+    let isToldAlone = false;
     let isPending = held === undefined;
     /** The event that ends it, as soon as there is one: no other one may be stored then. */
     let endedWith: StoredEvent | undefined;
@@ -929,19 +931,30 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
     /** Closes the run where it may be open. It never was, when the ledger does not know it. */
     const closeWith = async (event?: StoredEvent): Promise<void> => {
       if (!isOpen && !isUnanswered) return;
-      let known: number;
-      do {
-        known = unknowns;
-        ref = await findOpened();
-      } while (!ref && known !== unknowns);
       const result = event && resultOf(event);
-      if (ref && result && request.owesReport && ledger.durable) {
-        await reports.owe(ownership, { ...ref, data }, result);
+      // It may come into the ledger after its end was told, by this process alone.
+      const isTold = isToldAlone && !reports.has(runId);
+      const owed = request.owesReport && ledger.durable && !isTold ? result : undefined;
+      if (owed) reports.expect(ownership, { key, runId, data }, owed);
+      try {
+        let known: number;
+        do {
+          known = unknowns;
+          ref = await findOpened();
+        } while (!ref && known !== unknowns);
+      } catch (error) {
+        if (isFencedError(error)) reports.forget(runId);
+        throw error;
       }
       if (ref) {
+        if (owed) await reports.owe(ownership, { ...ref, data }, owed);
         const left = await ownership.close(ref, event && { event, result });
         if (left.length > 0) request.onLeft?.(left);
-      } else ownership.forget(self);
+      } else {
+        ownership.forget(self);
+        reports.tellAlone(runId);
+        isToldAlone = true;
+      }
       isOpen = false;
       isUnanswered = false;
     };
@@ -1187,6 +1200,7 @@ export function createRunPlaces(options: RunPlacesOptions): RunPlaces {
         isOpen = false;
         isUnanswered = false;
         ownership.forget(ref ?? self);
+        reports.forget(runId);
         goOnWith(key);
       },
       takeFrom: async (from, start) => {

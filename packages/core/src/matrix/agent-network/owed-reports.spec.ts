@@ -4,7 +4,7 @@ import { createOwedReports, owedIdOf } from './owed-reports.js';
 import { createOwnership, type OwnedRun } from './ownership.js';
 import type { RunData, RunResult } from './run-data.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
-import type { RunLedger } from './stores/run-ledger.js';
+import type { RunLedger, RunRecord } from './stores/run-ledger.js';
 
 const key = { namespace: 'anonymous', contextId: 'yard' };
 const runId = 'build-1';
@@ -30,9 +30,14 @@ async function create() {
   const clock = { currentTimeMillisUnsafe: () => Date.now() + ahead };
   const inner = createInMemoryNetworkStore({ durable: true, clock }).runs as RunLedger;
   const lost = { open: 0, close: 0 };
+  let arrive = (): void => {};
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  /** How many calls get there only when the test says so. */
+  const late = { open: 0, arrive };
   const ledger: RunLedger = {
     ...inner,
     open: async (run) => {
+      if (late.open-- > 0) await arrived;
       const answer = await inner.open(run);
       if (lost.open-- > 0) throw new Error('the answer got lost');
       return answer;
@@ -50,6 +55,7 @@ async function create() {
   const build: OwnedRun & { readonly data: RunData } = { ...run, data };
   return {
     lost,
+    late,
     inner,
     ownership,
     reports,
@@ -121,6 +127,45 @@ describe('the end of a detached run that is still to be told', () => {
     expect(reports.leave(runId)).toBe(false);
   });
 
+  describe('while nobody knows whether the store has that run', () => {
+    it('is known, and in the ledger once that has it', async () => {
+      const { ownership, reports, build, marker } = await create();
+      reports.expect(ownership, build, result);
+      expect(reports.has(runId)).toBe(true);
+      expect(await marker()).toBeUndefined();
+      await reports.owe(ownership, build, result);
+      expect(await marker()).toMatchObject({ open: true });
+      await reports.told(runId);
+      expect(await marker()).toMatchObject({ open: false });
+      expect(reports.has(runId)).toBe(false);
+    });
+
+    it.each([
+      ['before', true],
+      ['after', false],
+    ])('is told by this process alone when it never had it, %s that is known', async (_, isFirst) => {
+      const { ownership, reports, build, marker } = await create();
+      reports.expect(ownership, build, result);
+      if (!isFirst) reports.tellAlone(runId);
+      expect(reports.has(runId)).toBe(true);
+      await reports.told(runId);
+      if (isFirst) reports.tellAlone(runId);
+      expect(reports.has(runId)).toBe(false);
+      expect(reports.leave(runId)).toBe(false);
+      expect(await marker()).toBeUndefined();
+      reports.tellAlone('another-run');
+      expect(reports.has('another-run')).toBe(false);
+    });
+
+    it('is nothing to tell when another process turns out to have it', async () => {
+      const { ownership, reports, build } = await create();
+      reports.expect(ownership, build, result);
+      reports.forget(runId);
+      expect(reports.has(runId)).toBe(false);
+      expect(reports.leave(runId)).toBe(false);
+    });
+  });
+
   it('is nothing to tell when it was told before, and only that answer got lost', async () => {
     const { ownership, reports, build, inner } = await create();
     await reports.owe(ownership, build, result);
@@ -143,6 +188,35 @@ describe('the end of a detached run that is still to be told', () => {
     const { owner } = build as unknown as { owner: string };
     const record = { ...(await marker()), owner } as Parameters<typeof ownership.isStray>[0];
     expect(ownership.isStray(record)).toBe(true);
+  });
+
+  it('is still to be told when it comes back, and the store says late that it had gone', async () => {
+    const { ownership, reports, build, inner, late, takeOver } = await create();
+    late.open = 1;
+    const owing = reports.owe(ownership, build, result);
+    const [run] = await takeOver();
+    const other = {
+      runId: owedIdOf(runId),
+      key,
+      slot: 'none',
+      data: {},
+      group: 'network',
+    } as const;
+    const lease = { owner: 'other', leaseMs: 1 };
+    const marker = await inner.open({ ...other, ...lease, parent: run as OwnedRun });
+    // The other one is gone as well, and this process gets what it has left.
+    await vi.advanceTimersByTimeAsync(10);
+    const record = { ...marker.run, epoch: 2 };
+    reports.takeOver(ownership, record, { run: { runId, contextId: 'yard' }, result, data });
+    late.arrive();
+    await expect(owing).rejects.toThrow('claimed');
+    // Whoever closes the run hears of that, too.
+    reports.forget(runId);
+    expect(reports.has(runId)).toBe(true);
+    expect(ownership.isStray({ ...record, owner: (build as unknown as RunRecord).owner })).toBe(
+      false,
+    );
+    ownership.forget(record);
   });
 
   it('is told by the next plane of the network when this one is gone', async () => {

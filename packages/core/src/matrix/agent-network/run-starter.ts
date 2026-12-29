@@ -648,13 +648,14 @@ export const createRunStarter = (own: {
           );
           if (!isKnown && tellLater(meta.runId, () => report(origin, ended, waits + 1))) return;
         }
-        if (yield* reportEnd({ network, internals, begin }, origin, ended)) {
+        const what = yield* reportEnd({ network, internals, begin }, origin, ended);
+        if (what === 'told') {
           later.reset();
           untold.delete(meta.runId);
           yield* Effect.promise(() => reports.told(meta.runId));
           return;
         }
-        if (tellLater(meta.runId, () => report(origin, ended, waits))) return;
+        if (tellLater(meta.runId, () => report(origin, ended, waits)) || what === 'left') return;
         warnOfUntold(internals.logger, meta, outcome, origin);
       });
       fork(tell);
