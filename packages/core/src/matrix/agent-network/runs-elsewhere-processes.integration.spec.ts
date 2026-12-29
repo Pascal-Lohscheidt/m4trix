@@ -93,9 +93,12 @@ describe('a run of another process', () => {
     return { seller, start, log, until };
   };
   const linesOf = (output: () => string): string[] => output().trim().split('\n');
-  /** What a process has read, and what it has noted besides. */
+  /**
+   * What a process has read, and what it has noted besides. Its store may be gone while it still asks
+   * for runs to carry on, and it says so.
+   */
   const readBy = (output: () => string) =>
-    linesOf(output).filter((line) => !/^(> |\[m4trix\])/.test(line));
+    linesOf(output).filter((line) => !/^(> |\[m4trix\]| +at )/.test(line));
   const notesOf = (output: () => string) => linesOf(output).filter((line) => line.startsWith('> '));
 
   it('is followed, written to and answered', async () => {

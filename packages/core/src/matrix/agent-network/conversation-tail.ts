@@ -80,10 +80,12 @@ function createEnds({
   store,
   logger,
 }: Pick<TailsOptions, 'store' | 'logger'>):
-  | ((key: AgentNetworkStoreKey) => Promise<IsNewSince | undefined>)
+  | ((key: AgentNetworkStoreKey, isWanted: () => boolean) => Promise<IsNewSince | undefined>)
   | undefined {
   type Question = {
     readonly keys: AgentNetworkStoreKey[];
+    /** Whether those who ask still want to know. */
+    readonly wanted: Array<() => boolean>;
     readonly ends: Promise<ReadonlyArray<LogPlace | null> | undefined>;
   };
   const readEnds = store.readEnds?.bind(store);
@@ -91,12 +93,14 @@ function createEnds({
   let next: Question | undefined;
   let hasFailed = false;
 
-  const ask = async (keys: readonly AgentNetworkStoreKey[]) => {
+  const ask = async ({ keys, wanted }: Pick<Question, 'keys' | 'wanted'>) => {
     try {
       const ends = await persistently(() => readEnds(keys));
       hasFailed = false;
       return ends;
     } catch (error) {
+      // Nobody has to know of a question that was on its way when all had left.
+      if (!wanted.some((isWanted) => isWanted())) return undefined;
       if (!hasFailed) {
         logger.error(
           '[m4trix] could not ask the store what is new in the conversations that are followed, ' +
@@ -108,17 +112,18 @@ function createEnds({
       return undefined;
     }
   };
-  return async (key) => {
+  return async (key, isWanted) => {
     if (!next || next.keys.length === ENDS_AT_ONCE) {
-      const keys: AgentNetworkStoreKey[] = [];
+      const [keys, wanted]: [AgentNetworkStoreKey[], Question['wanted']] = [[], []];
       const allHaveAsked = new Promise<void>((resolve) => setTimeout(resolve));
       const ends = allHaveAsked.then(() => {
         if (next?.keys === keys) next = undefined;
-        return ask(keys);
+        return ask({ keys, wanted });
       });
-      next = { keys, ends };
+      next = { keys, wanted, ends };
     }
-    const { keys, ends } = next;
+    const { keys, wanted, ends } = next;
+    wanted.push(isWanted);
     const index = keys.push(key) - 1;
     const all = await ends;
     // A store of somebody else may say `null` for nothing.
@@ -138,7 +143,8 @@ export function createConversationTails(options: TailsOptions): ConversationTail
       const id = JSON.stringify([key.namespace, key.contextId]);
       // A database refuses what is no text, and with it all that was asked in the same question.
       const isAskable = isText(key.namespace) && isText(key.contextId);
-      const askEnd = isAskable && askForEnd ? () => askForEnd(key) : undefined;
+      const askEnd =
+        isAskable && askForEnd ? (isWanted: () => boolean) => askForEnd(key, isWanted) : undefined;
       const tail = tails.get(id) ?? createSharedTail({ ...options, askEnd }, conversation);
       tails.set(id, tail);
       return tail.open(follower, () => {
@@ -157,7 +163,7 @@ function createSharedTail(
     askEnd,
   }: TailsOptions & {
     /** Whether there is something new, asked together with what others ask at the same time. */
-    readonly askEnd: (() => Promise<IsNewSince | undefined>) | undefined;
+    readonly askEnd: ((isWanted: () => boolean) => Promise<IsNewSince | undefined>) | undefined;
   },
   conversation: Conversation,
 ) {
@@ -231,7 +237,10 @@ function createSharedTail(
     let places = [...new Set(waiting.map(({ at }) => at))];
     const found = new Map<LogPlace, boolean>();
     // Without an answer nobody is told of anything: it is asked again with the next look.
-    if (askEnd && places.length > 0) places = places.filter((await askEnd()) ?? (() => false));
+    if (askEnd && places.length > 0) {
+      const isNewSince = await askEnd(() => followers.size > 0);
+      places = places.filter(isNewSince ?? (() => false));
+    }
     try {
       await Promise.all(
         places.map(async (at) => {

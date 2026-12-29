@@ -411,6 +411,29 @@ describe('the tails of many conversations', () => {
     await pass(5 * EVERY);
   });
 
+  it('says nothing of a store that is away when all have left meanwhile', async () => {
+    const { readEnds, error, follow } = setUpMany();
+    readEnds.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 3 * EVERY));
+      throw new Error('the store is away');
+    });
+    const [one, other] = [await follow(chat(1)), await follow(chat(2))];
+    await pass(2 * EVERY);
+    expect(readEnds).toHaveBeenCalledTimes(1);
+    one.tail.stop();
+    other.tail.stop();
+    await pass(60 * EVERY);
+    expect(error).not.toHaveBeenCalled();
+
+    const [stays, leaves] = [await follow(chat(1)), await follow(chat(2))];
+    await pass(2 * EVERY);
+    leaves.tail.stop();
+    await pass(60 * EVERY);
+    expect(error).toHaveBeenCalledTimes(1);
+    stays.tail.stop();
+    await pass(60 * EVERY);
+  });
+
   it('leaves out one whose id is no text, which a database refuses with all the others', async () => {
     const { readEnds, readContext, follow, add } = setUpMany();
     const strange = { contextId: 'chat', principalId: 'user\0' };
