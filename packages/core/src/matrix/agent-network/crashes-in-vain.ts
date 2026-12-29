@@ -15,6 +15,9 @@ import type { RunRecord } from './stores/run-ledger.js';
  * - `read`, before it reads what the store has of it;
  * - `carried`, before its agents begin, with how far it had come until then;
  * - `lasted`, when it was at work for a while, and the next one that may be the reason begins.
+ *
+ * Not when the process before it was stopped and has given the tree back, and all of this is noted
+ * already: a run that is handed over with each deploy would have more notes each time.
  */
 
 type Note = { readonly id: string; readonly value: unknown };
@@ -93,13 +96,14 @@ export function pastOf(run: RunRecord, notes: readonly Note[], now?: Progress): 
   let [inVain, unread] = [0, 0];
   for (const [i, { epoch, crashes, had, hasLasted }] of holders.entries()) {
     const next = holders[i + 1] ?? run;
-    // Somebody else may have had it in between, and only claimed it. Unless all of them have crashed,
-    // nobody knows whether this one did.
-    const hasCrashed = next.crashes - crashes === next.epoch - epoch;
     if (!had) {
-      if (hasCrashed) unread++;
+      // Somebody else may have had it in between, and only claimed it. Unless all of them have crashed,
+      // nobody knows whether this one did.
+      if (next.crashes - crashes === next.epoch - epoch) unread++;
       continue;
     }
+    // It, or one after it that got it from there, and had nothing to add to its notes.
+    const hasCrashed = next.crashes > crashes;
     unread = 0;
     const later = holders.slice(i + 1).find((it) => it.had)?.had ?? now;
     if (!later) continue;
@@ -107,6 +111,19 @@ export function pastOf(run: RunRecord, notes: readonly Note[], now?: Progress): 
     else if (hasCrashed && !hasLasted) inVain++;
   }
   return { inVain, unread, lasted: holders.filter(({ hasLasted }) => hasLasted).length };
+}
+
+/** Whether the process before this one has given the run back, and did not crash with it. */
+export const isGivenBack = (run: RunRecord, notes: readonly Note[]): boolean =>
+  holdersIn(run, notes).slice(-1)[0]?.crashes === run.crashes;
+
+/** Whether no process has crashed with it since it had come as far as it is `now`, and that is noted. */
+export function isNoted(run: RunRecord, notes: readonly Note[], now: Progress): boolean {
+  const holders = holdersIn(run, notes);
+  const first = holders.findIndex(
+    ({ had }) => had?.stored === now.stored && had.ended === now.ended,
+  );
+  return first >= 0 && holders.slice(first).every(({ crashes }) => crashes === run.crashes);
 }
 
 /** Those before the one that has it now, in their order. */

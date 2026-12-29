@@ -21,6 +21,8 @@ import {
 } from './child-runs.js';
 import {
   carriedNote,
+  isGivenBack,
+  isNoted,
   lastedNote,
   type Progress,
   pastOf,
@@ -732,7 +734,8 @@ export function createRecovery(own: {
     if (unread >= Math.max(maxAttempts, DEFAULT_ATTEMPTS)) return giveUp(unread);
     if (unread >= SUSPECT && !isItsTurn) return waitForTurn(unread);
     const reading = readNote(first);
-    await ledger.note(first, reading.id, reading.value);
+    const isLate = isGivenBack(first, notes);
+    if (!isLate) await ledger.note(first, reading.id, reading.value);
     const found = await read(open, { notes, sent }, isRead);
     if (isLeaving) return;
     const now: Progress = {
@@ -751,8 +754,11 @@ export function createRecovery(own: {
       );
     }
     const carried = carriedNote(first, now);
-    await ledger.note(first, carried.id, carried.value);
-    if (isLeaving) return;
+    if (!isNoted(first, notes, now)) {
+      if (isLate) await ledger.note(first, reading.id, reading.value);
+      await ledger.note(first, carried.id, carried.value);
+      if (isLeaving) return;
+    }
     begunWith.set(first, now.stored);
     carryOn(found);
   };

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   carriedNote,
+  isGivenBack,
+  isNoted,
   lastedNote,
   type Past,
   pastOf,
@@ -46,31 +48,32 @@ describe('storedIn', () => {
   });
 });
 
+type Story = ReadonlyArray<{
+  /** What it had when it was begun there; nothing where it was only read. */
+  had?: ReturnType<typeof had>;
+  /** It was only claimed, or nothing was noted there. */
+  isLeft?: boolean;
+  isReleased?: boolean;
+  lasted?: boolean;
+}>;
+/** What there is of a run that each process of `story` has had, one after the other. */
+const told = (story: Story): [run: RunRecord, notes: Note[]] => {
+  const notes: Note[] = [];
+  let crashes = 0;
+  for (const [i, it] of story.entries()) {
+    const run = runAt(i + 1, crashes);
+    if (i > 0 && !it.isLeft) notes.push(readNote(run));
+    if (i > 0 && it.had) notes.push(carriedNote(run, it.had));
+    if (it.lasted) notes.push(lastedNote(run));
+    if (!it.isReleased) crashes++;
+  }
+  return [runAt(story.length + 1, crashes), notes];
+};
+const begun = { had: had(0) };
+const stopped = { had: had(0), isReleased: true };
+
 describe('pastOf', () => {
-  /** What becomes of a run that each process of `story` has had, one after the other. */
-  const past = (
-    story: ReadonlyArray<{
-      /** What it had when it was begun there; nothing where it was only read. */
-      had?: ReturnType<typeof had>;
-      /** It was only claimed. */
-      isLeft?: boolean;
-      isReleased?: boolean;
-      lasted?: boolean;
-    }>,
-    now?: ReturnType<typeof had>,
-  ): Past => {
-    const notes: Note[] = [];
-    let crashes = 0;
-    for (const [i, it] of story.entries()) {
-      const run = runAt(i + 1, crashes);
-      if (i > 0 && !it.isLeft) notes.push(readNote(run));
-      if (i > 0 && it.had) notes.push(carriedNote(run, it.had));
-      if (it.lasted) notes.push(lastedNote(run));
-      if (!it.isReleased) crashes++;
-    }
-    return pastOf(runAt(story.length + 1, crashes), notes, now);
-  };
-  const begun = { had: had(0) };
+  const past = (story: Story, now?: ReturnType<typeof had>): Past => pastOf(...told(story), now);
 
   it.each<[string, Parameters<typeof past>[0], ReturnType<typeof had> | undefined, Partial<Past>]>([
     ['one that got nowhere', [begun], had(0), { inVain: 1, unread: 0 }],
@@ -87,10 +90,24 @@ describe('pastOf', () => {
     ],
     ['one that only had claimed it', [begun, { isLeft: true }, begun], had(0), { inVain: 2 }],
     [
-      'one of two, and nobody knows which',
+      'one of two, whichever that was',
       [begun, begun, { isLeft: true, isReleased: true }],
       had(0),
-      { inVain: 1 },
+      { inVain: 2 },
+    ],
+    // It has noted nothing, as there was nothing new.
+    ['one that got it from one that stopped', [stopped, { isLeft: true }], had(0), { inVain: 1 }],
+    [
+      'one that got further after it had it from there',
+      [stopped, { isLeft: true }],
+      had(1),
+      { inVain: 0 },
+    ],
+    [
+      'the ones after that as well',
+      [stopped, { isLeft: true, isReleased: true }, { isLeft: true }, begun, stopped, begun],
+      had(0),
+      { inVain: 3 },
     ],
     [
       'one that made way for the next one',
@@ -116,6 +133,51 @@ describe('pastOf', () => {
     // A process with an older version had it: nobody knows what that has done.
     expect(pastOf(runAt(3, 2), [], had(0))).toEqual({ inVain: 1, unread: 0, lasted: 0 });
     expect(pastOf(runAt(3, 2), [], had(5))).toEqual({ inVain: 0, unread: 0, lasted: 0 });
-    expect(pastOf(runAt(3, 1), [], had(0))).toEqual({ inVain: 0, unread: 0, lasted: 0 });
+    expect(pastOf(runAt(3, 1), [], had(0))).toEqual({ inVain: 1, unread: 0, lasted: 0 });
+    expect(pastOf(runAt(3, 0), [], had(0))).toEqual({ inVain: 0, unread: 0, lasted: 0 });
+  });
+});
+
+describe('what is noted of a run that was handed over', () => {
+  const unnoted = { isLeft: true, isReleased: true };
+
+  it.each<[string, Story, ReturnType<typeof had>, { isGivenBack: boolean; isNoted: boolean }]>([
+    ['by the one that began it', [stopped], had(0), { isGivenBack: true, isNoted: true }],
+    ['when it had got further', [stopped], had(1), { isGivenBack: true, isNoted: false }],
+    ['again', [stopped, unnoted, unnoted], had(0), { isGivenBack: true, isNoted: true }],
+    ['and has got further', [stopped, unnoted], had(2), { isGivenBack: true, isNoted: false }],
+    [
+      'since that was noted',
+      [stopped, { had: had(2), isReleased: true }, unnoted],
+      had(2),
+      { isGivenBack: true, isNoted: true },
+    ],
+    ['not at all', [begun], had(0), { isGivenBack: false, isNoted: false }],
+    [
+      'to one that has crashed',
+      [stopped, { isLeft: true }],
+      had(0),
+      { isGivenBack: false, isNoted: false },
+    ],
+    // How often is to be known.
+    ['after a crash', [begun, stopped], had(0), { isGivenBack: true, isNoted: false }],
+    [
+      'after a crash, and has got further since',
+      [begun, { had: had(1), isReleased: true }, unnoted],
+      had(1),
+      { isGivenBack: true, isNoted: true },
+    ],
+    [
+      'by one that has only read it, after a crash',
+      [stopped, {}, { isReleased: true }],
+      had(0),
+      { isGivenBack: true, isNoted: false },
+    ],
+  ])('%s', (_, story, now, expected) => {
+    const [run, notes] = told(story);
+    expect({
+      isGivenBack: isGivenBack(run, notes),
+      isNoted: isNoted(run, notes, now),
+    }).toEqual(expected);
   });
 });
