@@ -172,9 +172,9 @@ describe('a run whose process says nothing', () => {
       slot: 'exclusive',
       data: { version: 1, start: { eventId: 'e1', name: 'say' } },
     });
-    const cancelled = other.app.cancel('gone');
+    const cancelled = Promise.all([other.app.cancel('gone'), other.app.cancel('gone')]);
     expect(await timeOf(cancelled)).toBeLessThanOrEqual(3 * BEAT + 100);
-    expect(await cancelled).toBe(true);
+    expect(await cancelled).toEqual([true, true]);
     expect(await shared.stored()).toEqual(['say']);
 
     await vi.advanceTimersByTimeAsync(30 * SECOND);
@@ -229,6 +229,13 @@ describe('a run whose process says nothing', () => {
       })),
     );
     await expect(soon(other.app.cancel(run.runId))).rejects.toThrow('down');
+    // A signal has nobody to tell.
+    const controller = new AbortController();
+    const same = { contextId, idempotencyKey: 'first', signal: controller.signal };
+    await other.app.start(say('a'), same);
+    controller.abort();
+    await soon(vi.waitFor(() => expect(other.error).toHaveBeenCalledTimes(1)));
+    expect(other.error.mock.calls[0]?.[0]).toBe(`[m4trix] could not cancel run ${run.runId}:`);
     one.release('a');
     expect((await run.outcome()).status).toBe('completed');
   });
