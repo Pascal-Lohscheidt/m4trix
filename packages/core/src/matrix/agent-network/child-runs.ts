@@ -128,8 +128,8 @@ export type Beginner = {
   readonly keyOf: (step: Step) => string | undefined;
   /** See `Told`; `undefined` where nobody would tell it again. */
   readonly told: Pick<Told, 'keep' | 'refused' | 'refusalOf'> | undefined;
-  /** Told of every run that it begins. */
-  readonly onBegun: (run: ClaimedRun) => void;
+  /** Told of every run that it begins, `by` the call of a tool or itself. */
+  readonly onBegun: (run: ClaimedRun, by: string | undefined) => void;
   /** Told of one that does not begin, as the run in which it was to begin is over. */
   readonly onTooLate: () => void;
 };
@@ -143,7 +143,9 @@ export function childRunsOf(beginner: Beginner): {
   const { starter } = attached;
   const run: RawRun = async (event, options, within = invocation, tool) => {
     // Too late for one, whatever it is like.
-    if (parent.run.outcome || within.isStopped()) return openCalls.settle(Effect.never, within);
+    if (parent.run.outcome || within.isStopped()) {
+      return openCalls.settle(Effect.never, within, tool?.call);
+    }
     // Ends the run with what it is made in.
     const cut = new AbortController();
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
@@ -177,15 +179,16 @@ export function childRunsOf(beginner: Beginner): {
         Effect.ensuring(Effect.sync(stopListening)),
       ),
       within,
+      tool?.call,
     );
   };
   if (place) placeCallsOf(run, place);
   return {
     run,
     start: async (event, options, tool) => {
-      if (parent.run.outcome) return openCalls.settle(Effect.never, invocation);
-      const isDetached = options?.detached === true;
       const by = tool?.call;
+      if (parent.run.outcome) return openCalls.settle(Effect.never, invocation, by);
+      const isDetached = options?.detached === true;
       let checked = check(beginner, 'ctx.start', event, options, tool);
       const stored = begunBefore(beginner, checked, by, isDetached ? 'detached' : 'start');
       const refusal = stored ? undefined : refusedBefore(beginner, checked, by);
@@ -245,7 +248,7 @@ export function childRunsOf(beginner: Beginner): {
         });
       }).pipe(noteRefusal(beginner, checked, by));
       // A detached one goes on whatever becomes of the agent, so that has to know.
-      return openCalls.settle(work, invocation, () => isDetached && isBegun);
+      return openCalls.settle(work, invocation, by, () => isDetached && isBegun);
     },
   };
 }
@@ -451,7 +454,7 @@ function beginRun<A>(
       }
       for (const { run } of line) run.begunRuns++;
       link.hold();
-      beginner.onBegun(claimed);
+      beginner.onBegun(claimed, link.started.meta.toolCallId);
       // Whoever has it is told by it when it is refused.
       Deferred.doneUnsafe(begun, Exit.succeed(use(claimed)));
       const carryOut = Effect.sync(() =>

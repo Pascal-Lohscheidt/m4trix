@@ -1,6 +1,6 @@
 /**
- * Whole chats whose servers are killed, one after the other, between any two calls of the store. The
- * user writes, decides and stops turns meanwhile. The model is a function of what it is asked, so
+ * Whole chats whose servers are killed, or stopped as for a deploy, one after the other, between any
+ * two calls of the store. The user writes, decides and stops turns meanwhile. The model is a function of what it is asked, so
  * each of its answers in the end shows whether the conversation before it was right. Fixed seeds of a
  * fixed generator, and time that passes when the spec says so.
  */
@@ -31,6 +31,7 @@ import { textOf } from './model-step.js';
 import {
   callsOn,
   isRoutine,
+  type Mortal,
   type MortalChat,
   mortalChat,
   type NetworkFor,
@@ -67,9 +68,13 @@ const plain = (messages: ReadonlyArray<ModelMessage>): string =>
 
 const SEEDS = 25;
 
-type Options = { readonly hasListener: boolean };
+type Options = {
+  readonly hasListener: boolean;
+  /** How often a server is stopped and not killed, from 0 to 1. */
+  readonly stops?: number;
+};
 
-async function randomChat(seed: number, { hasListener }: Options) {
+async function randomChat(seed: number, { hasListener, stops: share = 0 }: Options) {
   const [users, deaths] = [generator(seed), generator(seed * 13 + 5)];
   const upTo = (count: number): number => Math.floor(users() * (count + 1));
   const oneOf = <T>(items: ReadonlyArray<T>): T => items[upTo(items.length - 1)] as T;
@@ -80,7 +85,8 @@ async function randomChat(seed: number, { hasListener }: Options) {
   const ran = new Map<string, number>();
   const allowed = new Set<number>();
   let isHealthy = false;
-  let crashes = 0;
+  /** How often a server came to its end. */
+  let ends = 0;
 
   const nr = S.Struct({ nr: S.Number });
   const works = (name: string) => async (input: { readonly nr: number }) => {
@@ -200,16 +206,21 @@ async function randomChat(seed: number, { hasListener }: Options) {
         { ...options, maxEvents: Number.POSITIVE_INFINITY },
       );
   };
+  const ending = (): Pick<Mortal, 'dieAt' | 'stopAt'> => {
+    const dieAt = mortal();
+    if (share === 0 || deaths() >= share) return { dieAt };
+    return { stopAt: (call) => dieAt(call) !== undefined };
+  };
   const mortal = (): DieAt => {
     let left = Math.floor(deaths() ** 2 * 90);
     const when = deaths() < 0.5 ? 'before' : 'after';
     return (call) => {
       if (isHealthy || isRoutine(call) || left-- > 0) return undefined;
-      crashes += 1;
+      ends += 1;
       return when;
     };
   };
-  const chat = await mortalChat(() => ({ network: network(), dieAt: mortal() }));
+  const chat = await mortalChat(() => ({ network: network(), ...ending() }));
 
   /** What the user has written, and the run that has it. */
   const texts = new Map<string, Promise<Sent | undefined>>();
@@ -260,7 +271,7 @@ async function randomChat(seed: number, { hasListener }: Options) {
   await chat.quiet();
   const page = await chat.page();
   const { segments } = await chat.conversation();
-  return { chat, page, segments, asked, ran, allowed, texts, sent, crashes, models };
+  return { chat, page, segments, asked, ran, allowed, texts, sent, ends, models };
 }
 
 type Played = Awaited<ReturnType<typeof randomChat>>;
@@ -268,7 +279,7 @@ type TaskEntry = Extract<ConversationEntry, { kind: 'task' }>;
 
 /** Throws unless the chat is one that could have come about without a crash. Returns its counts. */
 async function check(played: Played, seed: number) {
-  const { chat, page, segments, asked, ran, allowed, texts, sent, crashes, models } = played;
+  const { chat, page, segments, asked, ran, allowed, texts, sent, ends, models } = played;
   const at = `seed ${seed}`;
   const refused = models.flatMap((model) => [...model.refused]);
   expect(refused, at).toEqual([]);
@@ -350,7 +361,7 @@ async function check(played: Played, seed: number) {
     segments[index]?.data.kind === 'user' &&
     segments[index - 1]?.data.runId === segments[index]?.data.runId;
   return {
-    crashes,
+    ends,
     unknown: unknown.length,
     again,
     told: told.length,
@@ -360,15 +371,17 @@ async function check(played: Played, seed: number) {
   };
 }
 
-test.each([
-  ['the agent is the only one that listens', false],
-  ['another agent has time for each message', true],
+test.each<[string, Options]>([
+  ['die again and again', { hasListener: false }],
+  ['die, where another agent has time for each message', { hasListener: true }],
+  ['die or are stopped', { hasListener: false, stops: 0.5 }],
+  ['are stopped again and again', { hasListener: true, stops: 1 }],
 ])(
-  'a chat whose servers die again and again is one that the same model gives, where %s',
-  async (_, hasListener) => {
+  'a chat whose servers %s is one that the same model gives',
+  async (_, options) => {
     const counts: Array<Awaited<ReturnType<typeof check>>> = [];
     for (let seed = 1; seed <= SEEDS; seed++) {
-      const played = await soon(randomChat(seed, { hasListener }));
+      const played = await soon(randomChat(seed, options));
       try {
         counts.push(await check(played, seed));
       } finally {
@@ -378,7 +391,9 @@ test.each([
     // Each of these has happened often.
     for (const what of Object.keys(counts[0] ?? {}) as Array<keyof (typeof counts)[number]>) {
       const total = counts.reduce((sum, count) => sum + count[what], 0);
-      expect(total, what).toBeGreaterThan(10);
+      // A server that is stopped knows what its tools have done, and tells the next one.
+      if (what === 'unknown' && options.stops === 1) expect(total).toBe(0);
+      else expect(total, what).toBeGreaterThan(10);
     }
   },
   240_000,

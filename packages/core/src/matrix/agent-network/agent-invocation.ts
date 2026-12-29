@@ -25,6 +25,7 @@ import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
 import { isNotable, reasonToLeave, returnedInTime, untilNoted } from './handover.js';
 import { type HistoryScope, readRunBeside, storeKeyOf } from './history.js';
+import { createKeptCalls } from './kept-calls.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
 import {
   type MailboxEntry,
@@ -110,14 +111,16 @@ export function handleEntry(
       return Effect.asVoid(internals.publishFromRun(targets, fullEnvelope, onStored, canBeLast));
     });
   /**
-   * Queues `publish` (an emit of event `name`) on the run's outbox; `false` when that is closed. A durable emit is tracked from
-   * the call on, so a read right after it waits for it. It always settles: with `true` once
-   * stored, else with `false` (refused, over a limit, the store failed, the run ended first, or the
-   * outbox was dropped with the emit still in it).
+   * Queues `publish` (an emit of event `name`, `by` the call of a tool or the agent itself) on the run's
+   * outbox; `false` when that is closed. A durable emit is tracked from the call on, so a read right
+   * after it waits for it. It always settles: with `true` once stored, else with `false` (refused,
+   * over a limit, the store failed, the run ended first, or the outbox was dropped with the emit
+   * still in it).
    */
   const enqueueEmit = (
     name: string,
     publish: (settle: (stored: boolean) => void) => Effect.Effect<void>,
+    by?: TracedToolCall,
   ): boolean => {
     let settle = (_stored: boolean): void => {};
     if (!internals.isTransient(name)) {
@@ -128,7 +131,10 @@ export function handleEntry(
       settle = (wasStored) => {
         if (!unstored.delete(stored)) return;
         run.unstored.delete(settle);
-        if (!wasStored) lostEmit = true;
+        if (!wasStored) {
+          lostEmit = true;
+          calls.cut(by?.toolCallId);
+        }
         resolve();
       };
       unstored.add(stored);
@@ -305,10 +311,22 @@ export function handleEntry(
     gaveUp: [...asked].filter((id) => run.asks.get(id)?.state !== 'answered'),
   });
   /** What waits until the store has the runs that it has begun: before that nobody else finds them. */
-  const opening: ClaimedRun['run'][] = [];
+  const opening: Array<{ readonly run: ClaimedRun['run']; readonly by: string | undefined }> = [];
+  const awaitOpening = Effect.suspend(() => Effect.forEach(opening, ({ run }) => run.awaitStored));
   /** Whether something of what it did has come to nothing, so that the next process has to do it. */
   const isUndone = (): boolean =>
-    run.isHandedOver && (lostEmit || isCutShort || opening.some(({ neverBegan }) => neverBegan()));
+    run.isHandedOver && (lostEmit || isCutShort || opening.some(({ run }) => run.neverBegan()));
+  let openCalls: OpenCalls | undefined;
+  const calls = createKeptCalls(run, {
+    before: (toolCallId) => resumed?.work.notes.called(agentId, toolCallId) ?? [],
+    note: (toolCallId, n, note) =>
+      Effect.runPromise(internals.notes.called(run, handling, toolCallId, n, note)),
+    settled: async () => {
+      const { told } = openCalls as OpenCalls;
+      await Promise.all([...unstored, Effect.runPromise(Effect.andThen(told, awaitOpening))]);
+      for (const { run, by } of opening) if (run.neverBegan()) calls.cut(by);
+    },
+  });
   let usage: RunUsage | undefined;
   const nameOf = createNames();
   const callIdOf = (toolName: string, input: unknown): string =>
@@ -320,9 +338,9 @@ export function handleEntry(
       agentId,
       eventId,
       find: (id) => resumed?.work.notes.once.get(id),
-      mayBegin: async () => {
+      mayBegin: async (toolCallId) => {
         await told?.keep();
-        if (!(await isSureOf(run))) await tooLate();
+        if (!(await isSureOf(run, () => calls.isEnding(toolCallId)))) await tooLate();
       },
       keep: async (id, note) => {
         // What an agent does after its run was cancelled, to leave all in order, is of no use later.
@@ -335,11 +353,13 @@ export function handleEntry(
     return {
       within: (call) => {
         const once = steps.within(call);
+        /** The next process goes on from there, and only that one, but for a call that ends here. */
+        const isTooLate = (): boolean => run.isHandedOver && !calls.isEnding(call.tool?.toolCallId);
         return (key, fn) => {
-          if (run.outcome && !takesLastWords(run)) return tooLate();
+          const isOver = run.outcome && !run.isHandedOver && !takesLastWords(run);
+          if (isOver || isTooLate()) return tooLate();
           const step = untilNoted(run, once(key, fn));
-          // The next process goes on from there, and only that one.
-          return handled(step.then((result) => (run.isHandedOver ? tooLate() : result)));
+          return handled(step.then((result) => (isTooLate() ? tooLate() : result)));
         };
       },
     };
@@ -448,6 +468,8 @@ export function handleEntry(
         callIdOf,
         once: onceOf(() => openCalls.settle(Effect.never, invocation)),
         stored: awaitOwnEmits,
+        keepCall: calls.keep,
+        keptCall: calls.keptOf,
         begunBefore: (toolCallId: string) => {
           const child = earlier?.awaited(toolCallId);
           return child && readRunBeside(history, child.started.payload);
@@ -460,6 +482,7 @@ export function handleEntry(
         triggerEvent: triggerOf(envelope),
         emit: linkedTo((userEvent: { name: string; payload: unknown }, tool?: TracedToolCall) => {
           if (run.outcome && !takesLastWord(userEvent.name, invocation)) {
+            if (!internals.isTransient(userEvent.name)) calls.cut(tool?.toolCallId);
             return reportLateEmit(userEvent.name, run.outcome);
           }
           const targets = targetsFor(userEvent.name);
@@ -472,7 +495,11 @@ export function handleEntry(
           internals.payloads.prepareEmit(published, attached);
           const publish = (): void => {
             if (!internals.isTransient(userEvent.name)) told?.keep();
-            enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
+            enqueueEmit(
+              userEvent.name,
+              (settle) => publishForRun(targets, published, settle),
+              tool,
+            );
           };
           if (earlier) earlier.emit(stepOf(published, tool), publish);
           else publish();
@@ -486,7 +513,7 @@ export function handleEntry(
           ): Promise<unknown> => {
             const targets = targetsFor(userEvent.name);
             // Too late: nobody would answer.
-            if (run.outcome) return openCalls.settle(Effect.never, invocation);
+            if (run.outcome) return openCalls.settle(Effect.never, invocation, tool);
             internals.expectEvents(awaited);
             // One id for both: so it is known to be a question wherever it is read (`isQuestion`).
             const id = crypto.randomUUID();
@@ -554,7 +581,7 @@ export function handleEntry(
                 }),
               ),
             );
-            return awaitedResult(awaited, await openCalls.settle(answer, invocation));
+            return awaitedResult(awaited, await openCalls.settle(answer, invocation, tool));
           },
           link,
         ),
@@ -573,8 +600,8 @@ export function handleEntry(
           tellDifference,
           told,
           keyOf: internals.notes.areKept(run) ? detachedKeys : () => undefined,
-          onBegun: ({ run }) => {
-            if (isNoted) opening.push(run);
+          onBegun: ({ run }, by) => {
+            if (isNoted) opening.push({ run, by });
           },
           onTooLate: () => {
             isCutShort = true;
@@ -616,7 +643,6 @@ export function handleEntry(
       });
     };
     let invocation: Promise<void> | undefined;
-    let openCalls: OpenCalls | undefined;
     let finished: Effect.Effect<void> | undefined;
     const controller = new AbortController();
     const begin = Effect.tryPromise({
@@ -626,7 +652,7 @@ export function handleEntry(
         interrupted.addEventListener('abort', stop, { once: true });
         if (place) signal.addEventListener('abort', place.stop, { once: true });
         const scope = createCallScope(signal);
-        openCalls = createOpenCalls(run, signal);
+        openCalls = createOpenCalls(run, signal, calls);
         finished = finishOf(signal, scope);
         invocation = invokeAgent(signal, scope, openCalls).finally(scope.end);
         // Its logic has run up to its first wait.
@@ -682,12 +708,11 @@ export function handleEntry(
           const note = Effect.sync(() => {
             if (!isUndone()) internals.notes.handledSoon(run, handling, result());
           });
-          const opened = Effect.forEach(opening, ({ awaitStored }) => awaitStored);
           enqueue(
             Effect.sync(() => {
               if (opening.length === 0) Effect.runSync(note);
               // One may wait in line for its conversation, and holds up nothing else here.
-              else untilNoted(run, Effect.runPromise(Effect.andThen(opened, note)));
+              else untilNoted(run, Effect.runPromise(Effect.andThen(awaitOpening, note)));
             }),
           );
         }

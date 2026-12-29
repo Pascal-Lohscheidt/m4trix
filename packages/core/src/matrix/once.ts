@@ -71,8 +71,11 @@ export function createOnce(of: {
   readonly eventId: string;
   /** What a process before this one has stored for the step with that id. */
   readonly find?: (id: string) => OnceNote | undefined;
-  /** Resolves once a function may run. When it must not, it rejects, or never settles. */
-  readonly mayBegin?: () => Promise<void>;
+  /**
+   * Resolves once a function may run, for the call of a tool or the agent itself. When it must not, it
+   * rejects, or never settles.
+   */
+  readonly mayBegin?: (toolCallId: string | undefined) => Promise<void>;
   /**
    * Stores it, and resolves with what is stored for the step then: that of another process, if one
    * was faster.
@@ -98,7 +101,7 @@ export function createOnce(of: {
             used.add(key);
             const id = await idOf([runId, agentId, eventId, tool?.toolCallId, key]);
             const takeStep = async (): Promise<OnceNote> => {
-              await mayBegin?.();
+              await mayBegin?.(tool?.toolCallId);
               const result: unknown = await fn({ idempotencyKey: id, signal });
               const json = plainJsonOf(result);
               if (Result.isFailure(json)) throw new Error(notPlain(key, json.failure));

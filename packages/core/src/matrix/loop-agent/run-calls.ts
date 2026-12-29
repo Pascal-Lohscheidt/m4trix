@@ -36,28 +36,40 @@ export async function runCalls(
   calls: ReadonlyArray<PendingCall>,
 ): Promise<Approval[]> {
   const planned = await Promise.all(
-    calls.map(async (pending) => ({
-      pending,
-      plan: await planFor(config, ctx, tools, pending),
-    })),
+    calls.map(async (pending) => {
+      const kept = run.keptCall(pending.call.toolCallId);
+      if (kept?.state === 'over') {
+        return { pending, plan: { kind: 'reply', ...(kept.result as Finished) } as const };
+      }
+      // The tool of one that waits has not done anything yet, so nobody has to wonder what.
+      const hasBegun = pending.hasBegun && !kept;
+      return { pending, plan: await planFor(config, ctx, tools, { ...pending, hasBegun }) };
+    }),
   );
   run.signal.throwIfAborted();
   await Promise.all(
     planned.map(async ({ pending, plan }) => {
       if (plan.kind === 'ask') return;
       const { toolCallId } = pending.call;
-      const toolName = plan.kind === 'run' ? plan.run.tool.schema.name : plan.toolName;
-      if (plan.kind === 'run' && !pending.hasBegun) {
-        run.emit(ToolStarted.make({ toolCallId, toolName }));
-        // Before the tool does anything: whoever finds nothing there may run it.
-        if (!mayRunAgain(plan.run.tool, pending)) await run.stored();
-      }
-      const result = plan.kind === 'run' ? await runTool(config, ctx, plan.run) : plan.result;
-      run.emit(ToolFinished.make({ toolCallId, toolName, ...result }));
+      const say = ({ toolName, result }: Finished): void =>
+        run.emit(ToolFinished.make({ toolCallId, toolName, ...result }));
+      if (plan.kind === 'reply') return say(plan);
+      const toolName = plan.run.tool.schema.name;
+      if (!pending.hasBegun) run.emit(ToolStarted.make({ toolCallId, toolName }));
+      // Before the tool does anything: whoever finds nothing there may run it.
+      const isAwaited = !pending.hasBegun && !mayRunAgain(plan.run.tool, pending);
+      await run.keepCall(toolCallId, {
+        ready: isAwaited ? run.stored() : undefined,
+        work: async () => ({ toolName, result: await runTool(config, ctx, plan.run) }),
+        say,
+      });
     }),
   );
   return planned.flatMap(({ plan }) => (plan.kind === 'ask' ? [plan.approval] : []));
 }
+
+/** What came of a call. The next version of the app may be the one that reads it. */
+type Finished = Pick<Extract<Plan, { kind: 'reply' }>, 'toolName' | 'result'>;
 
 /** Whether a call that has begun runs again when nobody knows how far it came. */
 const mayRunAgain = ({ rerun }: BoundTool, { approved }: PendingCall): boolean =>

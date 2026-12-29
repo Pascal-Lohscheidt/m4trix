@@ -3,6 +3,7 @@ import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { ScriptedTurn } from '../../testing/scripted-model.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
 import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
+import { createEventHistory } from '../agent-network/history.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { applyChatEvent } from '../chat/apply-chat-event.js';
 import type { ChatMessage } from '../chat/chat-message.js';
@@ -26,6 +27,37 @@ const find = Tool.of({ name: 'find', description: 'Finds an order' })
   .output(S.String)
   .define(({ input, layers }) => layers.Database.find(input.id));
 const model = strictModel([]);
+
+test('a loop agent works without a network, in a test that invokes it', async () => {
+  const meta = { runId: 'run', contextId: 'chat' };
+  const store = createInMemoryNetworkStore();
+  const key = { namespace: 'anonymous', contextId: 'chat' };
+  const triggerEvent = UserMessage.makeBound(meta, { text: 'Pay 5' });
+  await store.append(key, triggerEvent);
+  const model = strictModel([{ toolCalls: [{ toolName: 'pay', input: { amount: 5 } }] }, 'Paid.']);
+  const pay = Tool.of({ name: 'pay', description: 'Pays' })
+    .input(S.Struct({ amount: S.Number }))
+    .rerun(false)
+    .define(({ input }) => `paid ${input.amount}`);
+  const support = LoopAgent.of('support', { model, tools: [pay] });
+  const heard: string[] = [];
+
+  await support.invoke({
+    triggerEvent,
+    history: createEventHistory(store, meta),
+    emit: (event: { readonly name: string; readonly payload: unknown }) => {
+      heard.push(event.name);
+      void store.append(key, { ...event, meta: { ...meta, agent: 'support' } });
+    },
+  });
+  expect(heard.filter((name) => !name.endsWith('-delta'))).toEqual([
+    'chat.assistant-step',
+    'chat.tool-started',
+    'chat.tool-finished',
+    'chat.assistant-message',
+  ]);
+  expect(Object.values(resultsIn(model.requests[1]))).toEqual(['paid 5']);
+});
 
 describe('LoopAgent.of', () => {
   test('makes an agent like any other', () => {

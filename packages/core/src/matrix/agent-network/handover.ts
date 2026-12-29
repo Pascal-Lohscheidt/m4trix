@@ -11,7 +11,8 @@ import type { RunElsewhere } from './runs-elsewhere.js';
  * moment, and brings to an end what it has begun:
  *
  * 1. Every run of a tree `isHandedOver`. Its agents' signals abort, and from now on nothing they emit
- *    is taken, and no step of `ctx.once` begins.
+ *    is taken, and no step of `ctx.once` begins, but for tools that come to their end here (see
+ *    `kept-calls.ts`).
  * 2. What they emitted before is stored, with the notes of what they are done with. A step that has
  *    begun comes to its end and is noted.
  * 3. Then the run `isLost`: over here, without a word of it. The ledger still has it as one of this

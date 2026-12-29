@@ -82,6 +82,21 @@ const toldId = ({ agentId, trigger }: Handling, n: number): string =>
 export const invocationKey = (agentId: string, eventId: string): string =>
   JSON.stringify([agentId, eventId]);
 
+/**
+ * How far the call of a tool has come that was at work when its run was handed over, as nothing is said
+ * in a run any more then (see `kept-calls.ts`): the `n`-th note of the call, and the last one counts.
+ */
+const CALLED = 'called';
+const calledId = ({ agentId, trigger }: Handling, toolCallId: string, n: number): string =>
+  JSON.stringify([CALLED, agentId, trigger.meta.eventId, toolCallId, n]);
+
+export type CalledNote =
+  /** The tool has done nothing, although the run says that the call has begun. */
+  | { readonly state: 'waits' }
+  /** Written after that, before the tool does something all the same. */
+  | { readonly state: 'begun' }
+  | { readonly state: 'over'; readonly result: unknown };
+
 /** What an earlier process has noted of a run. */
 export type EarlierNotes = {
   readonly handled: ReadonlyArray<
@@ -93,6 +108,8 @@ export type EarlierNotes = {
   readonly once: ReadonlyMap<string, OnceNote>;
   /** What the logic of agents was told, by `invocationKey`. */
   readonly told: ReadonlyMap<string, readonly ToldNote[]>;
+  /** The notes of the call of a tool, in their order, whichever event the agent had handled. */
+  readonly called: (agentId: string, toolCallId: string) => readonly CalledNote[];
 };
 
 /** Reads the notes of a run. Of those that another version wrote, it leaves out what it does not know. */
@@ -103,8 +120,10 @@ export function readNotes(
   const begun: Array<EarlierNotes['begun'][number]> = [];
   const once = new Map<string, OnceNote>();
   const told = new Map<string, ToldNote[]>();
+  const called = new Map<string, CalledNote[]>();
+  const callKey = (...call: [agentId: string, toolCallId: string]) => JSON.stringify(call);
   for (const { id, value } of notes) {
-    const [kind, agentId, eventId, step] = partsOf(id);
+    const [kind, agentId, eventId, step, n] = partsOf(id);
     if (agentId === undefined || eventId === undefined) continue;
     if (kind === HANDLED) handled.push({ ...(value as HandledNote), agentId, eventId });
     if (kind === BEGUN) begun.push({ agentId, eventId });
@@ -114,8 +133,13 @@ export function readNotes(
       told.set(invocationKey(agentId, eventId), own);
       own[Number(step)] = value as ToldNote;
     }
+    if (kind === CALLED && step !== undefined) {
+      const own = called.get(callKey(agentId, step)) ?? [];
+      own[Number(n)] = value as CalledNote;
+      called.set(callKey(agentId, step), own);
+    }
   }
-  return { handled, begun, once, told };
+  return { handled, begun, once, told, called: (...call) => called.get(callKey(...call)) ?? [] };
 }
 
 /** What an id is made of; nothing for one that no version of this file has made. */
@@ -179,6 +203,17 @@ export type RunNotes = {
     handling: Handling,
     n: number,
     note: ToldNote,
+  ) => Effect.Effect<void>;
+  /**
+   * Notes how far the call of a tool has come, as the `n`-th note of that. When it cannot be stored,
+   * the run is over here by then, and nobody knows what the tool has done, as after a crash.
+   */
+  readonly called: (
+    run: RunRecord,
+    handling: Handling,
+    toolCallId: string,
+    n: number,
+    note: CalledNote,
   ) => Effect.Effect<void>;
 };
 
@@ -274,6 +309,12 @@ export function createRunNotes(options: {
     begun,
     once,
     told,
+    called: (run, handling, toolCallId, n, note) => {
+      const what = `a note about a call of a tool of agent "${handling.agentId}"`;
+      return Effect.asVoid(
+        writeOrFail(run, handling, calledId(handling, toolCallId, n), note, what),
+      );
+    },
     areKept: (run) => ledger?.durable === true && run.place?.ref() !== undefined,
     handled,
     handledSoon: (run, handling, result) => {

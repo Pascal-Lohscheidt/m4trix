@@ -20,6 +20,29 @@ export type InvocationLink = {
    */
   readonly stored: () => Promise<void>;
   /**
+   * Does the `work` of a tool for a call that the run says has begun, once `ready` resolves, and then
+   * calls `say` with its result, which is to tell the run of it. When the run is handed over meanwhile,
+   * the result is kept for the next process instead. Rejects when `ready` or `work` does.
+   */
+  readonly keepCall: <R>(
+    toolCallId: string,
+    call: {
+      readonly ready: Promise<void> | undefined;
+      readonly work: () => Promise<R>;
+      readonly say: (result: R) => void;
+    },
+  ) => Promise<void>;
+  /**
+   * What a process before this one has kept of the call: its `result`, or that it `waits`, as `work`
+   * had not begun by then.
+   */
+  readonly keptCall: (
+    toolCallId: string,
+  ) =>
+    | { readonly state: 'waits' }
+    | { readonly state: 'over'; readonly result: unknown }
+    | undefined;
+  /**
    * What the store has by now of the run that the call of a tool had begun with `ctx.run` in a process
    * before this one. `undefined` when there was none.
    */

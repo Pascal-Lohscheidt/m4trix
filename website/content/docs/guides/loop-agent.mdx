@@ -297,6 +297,8 @@ A turn does not end with its server. Another one takes it over and goes on after
 
 **Next to a tool with `.rerun(false)`, give the model one that can look,** such as a list of the last transfers. The model is told to find out what happened before it calls the tool again. Without such a tool it can only tell the user.
 
+**When you stop the server with [`app.stop()`](deployment.md#deploy-without-losing-a-turn),** this is only about calls that take longer than 5 seconds from then on. The others end first, and their results count.
+
 This is what becomes of the rest of the turn:
 
 - **When the model was speaking,** it is asked again. The page drops the half answer.

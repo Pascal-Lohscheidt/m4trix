@@ -57,6 +57,7 @@ Run `next start` with the environment variable `NEXT_MANUAL_SIG_HANDLE=true`. Wi
 
 - **Agents begin again where they were interrupted,** as [after a crash](crash-recovery.md#what-happens-after-a-crash): what they had emitted is stored and is not emitted twice. But a model that was in the middle of its answer is asked again. A longer `drain` makes that rare, a shorter one makes the deploy faster.
 - **A step in [`once`](crash-recovery.md#use-once)** that has begun gets 5 seconds to finish. Then it is not taken again. So put payments and mails into `once`.
+- **A tool that a [loop agent](loop-agent.md) has called** gets these 5 seconds as well. When it ends in time, the next version goes on with its result, and the tool does not run again. This includes a tool that a person has allowed. When it takes longer, it is as [after a crash](loop-agent.md#when-the-server-dies). What a tool returns counts, so let it throw when it stops because of its `signal`.
 - **The run is not over.** No event says that it ended, and nothing is logged as a failure. In the old process, its `signal`s abort, and `app.run` and `outcome()` reject with a [`NetworkStoppedError`](../api-reference/errors.md#runs) that says `goesOnElsewhere: true`. Do not start the run again then.
 - **A run that [waits for its turn](../api-reference/running-network.md#when-the-conversation-is-busy)** does not move, as it has not begun. `createChat` and `followRun` send its message again, to the new version, and never twice.
 

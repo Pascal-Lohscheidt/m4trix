@@ -1020,6 +1020,9 @@ export class Tool<
    * With `.needsApproval()` the default is `false`: somebody has allowed the call once. The same goes
    * for a call that a hook had approved.
    *
+   * A server that is stopped with `app.stop()` gives its calls 5 seconds first. What a tool returns in
+   * that time counts, so let it throw when it stops because of its `signal`.
+   *
    * ```ts
    * const pay = Tool.of({ name: 'pay', description: 'Pays an invoice' })
    *   .input(S.Struct({ invoice: S.String }))

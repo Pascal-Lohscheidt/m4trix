@@ -31,7 +31,9 @@ export type LoopRun = {
   readonly emit: (event: { readonly name: string; readonly payload: unknown }) => void;
   /** Resolves when all that it has emitted is in the store. Rejects when the run is over instead. */
   readonly stored: () => Promise<void>;
-  /** See `InvocationLink`. */
+  /** See `InvocationLink`, also for the next two. */
+  readonly keepCall: InvocationLink['keepCall'];
+  readonly keptCall: InvocationLink['keptCall'];
   readonly isForgotten?: InvocationLink['isForgotten'];
   /** Reads the conversation, with what the run has added to it. */
   readonly conversation: (() => Promise<ConversationState>) & {

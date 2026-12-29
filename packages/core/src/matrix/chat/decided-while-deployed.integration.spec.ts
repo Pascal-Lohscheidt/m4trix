@@ -136,9 +136,8 @@ describe.each(sharedStores)('a decision while a new version is deployed, %s', (_
     await Promise.all([stopped, decision.done, again.done]);
 
     expect(refunded).toEqual(['10 by old']);
-    // The new one begins the tool again, and hears from `once` what came of it.
-    const [, started] = begun;
-    expect(decision.names).toEqual([...begun, 'run.recovered', started, ...ended]);
+    // The new one does not begin the tool again, and says what came of it.
+    expect(decision.names).toEqual([...begun, 'run.recovered', ...ended]);
     expect(again).toMatchObject({ names: decision.names, runs: decision.runs });
     expect((await load()).messages).toMatchObject([
       { role: 'user' },

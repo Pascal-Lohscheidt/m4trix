@@ -27,7 +27,7 @@ import {
 } from '../chat/events.js';
 import type { AnyContextFold } from '../context/context-fold.js';
 import type { DependencyLayerDef } from '../dependency-layer.js';
-import { linkBehind } from '../invocation-link.js';
+import { type InvocationLink, linkBehind } from '../invocation-link.js';
 import type { ChatModel } from '../model/chat-model.js';
 import { withRetry } from '../model/retry.js';
 import type { AnyToolDefinition } from '../tool.js';
@@ -193,8 +193,17 @@ export function makeLoopAgent(
       };
       try {
         const reading = run.folds[conversation.name] as LoopRun['conversation'];
-        const { stored = async () => {}, isForgotten } = linkBehind(given.emit) ?? {};
-        const turnRun = { ...run, emit, stored, isForgotten, conversation: reading };
+        const {
+          stored = async () => {},
+          keepCall = async (_, { ready, work, say }) => {
+            await ready;
+            say(await work());
+          },
+          keptCall = () => undefined,
+          isForgotten,
+        }: Partial<InvocationLink> = linkBehind(given.emit) ?? {};
+        const link = { stored, keepCall, keptCall, isForgotten };
+        const turnRun = { ...run, ...link, emit, conversation: reading };
         await untilStopped(turnRun, (own) => runTurn(config, own));
       } catch (error) {
         // Whoever gave it the task waits for the end of the run, which `onAgentError` may leave out.

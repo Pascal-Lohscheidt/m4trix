@@ -41,8 +41,12 @@ import { type StrictModel, strictModel } from './strict-model.spec-helper.js';
 
 /** The network of one process. */
 export type NetworkFor = (options: AgentNetworkSetupOptions) => AgentNetwork<never>;
-/** A process, and when it dies. */
-export type Mortal = { readonly network: NetworkFor; readonly dieAt?: DieAt | undefined };
+/** A process, and when it dies, or is stopped as for a deploy. */
+export type Mortal = {
+  readonly network: NetworkFor;
+  readonly dieAt?: DieAt | undefined;
+  readonly stopAt?: ((call: StoreCall) => boolean) | undefined;
+};
 
 const scope = { contextId: 'chat' };
 const LEASE = 5 * SECOND;
@@ -86,7 +90,14 @@ const isThere = (value: unknown, what: string): void => {
 /** A chat of processes that share a store, one after the other: `processOf` gives the `n`th, from 0. */
 export async function mortalChat(processOf: (n: number) => Mortal) {
   const servers = deployment();
-  type Server = Awaited<ReturnType<typeof servers.start>>;
+  type Server = Awaited<ReturnType<typeof servers.start>> & {
+    /** Whether it takes nothing new, as it is dead or stops. */
+    readonly isGone: () => boolean;
+    /** Whether nothing is to be heard from it any more, as it is dead or has stopped. */
+    readonly isSilent: () => boolean;
+    /** Resolves when the page has all from it that there will be. */
+    readonly left: Promise<unknown>;
+  };
   const all: Server[] = [];
   let started = 0;
   /** Every run that somebody wanted to begin, in whichever conversation. */
@@ -108,9 +119,12 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
     const half = live.find(({ runId, parts }) => runId === event.meta.runId && parts.some(isHalf));
     if (event.name === RUN_RECOVERED && half) broken.push(new Error('half a text is left'));
   };
-  /** A page that goes on after what it has seen, as one does that has lost its server. */
-  const follow = ({ app, isDead }: Server): void => {
-    void (async () => {
+  /**
+   * A page that goes on after what it has seen, as one does that has lost its server. Resolves when
+   * the stream has ended.
+   */
+  const follow = ({ app, isDead }: Pick<Server, 'app' | 'isDead'>): Promise<void> =>
+    (async () => {
       const from = last ? { after: last.meta as never } : {};
       for await (const event of app.events(scope, { children: true, ...from })) {
         // It is gone, although it still runs here.
@@ -120,30 +134,48 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
     })().catch((error: unknown) => {
       if (!isDead()) broken.push(error);
     });
-  };
   const next = async (): Promise<Server> => {
-    const { network, dieAt } = processOf(started++);
+    const { network, dieAt, stopAt } = processOf(started++);
     // It has seen nothing yet: so it begins with what is there.
     if (!last) for (const event of await servers.events('chat')) see(event as never);
-    const one = await servers.start(network, {
+    let [isStopping, hasStopped] = [false, false];
+    let isDead = (): boolean => false;
+    let stop = (): void => {};
+    const isGone = (): boolean => isStopping || isDead();
+    const process = await servers.start(network, {
       dieAt: (call) => {
         if (call.name === 'runs.open') begun.push(call.args[0] as OpenRun);
+        if (!isGone() && stopAt?.(call)) {
+          isStopping = true;
+          stop();
+        }
         return dieAt?.(call);
       },
       lease: LEASE,
       // Some chats lose one server after the other, on purpose.
       start: { recovery: { maxAttempts: Number.MAX_SAFE_INTEGER } },
     });
+    stop = () => {
+      void process.app.stop().then(() => {
+        hasStopped = true;
+      });
+    };
+    if (isStopping) stop();
+    isDead = process.isDead;
+    // Whoever is stopped tells its pages what it has, and these come to the next one after that.
+    const previous = all.at(-1);
+    if (previous && !previous.isDead()) await previous.left;
+    const isSilent = (): boolean => hasStopped || isDead();
+    const one: Server = { ...process, isGone, isSilent, left: follow(process) };
     all.push(one);
-    follow(one);
     return one;
   };
   let server = next();
-  /** The server of now: where that is dead, another one. */
+  /** The server of now: where that is dead or stops, another one. */
   const alive = async (): Promise<Server> => {
     const current = server;
     const one = await current;
-    if (!one.isDead()) return one;
+    if (!one.isGone()) return one;
     if (server === current) server = next();
     return alive();
   };
@@ -172,7 +204,7 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
     ): Promise<Sent | undefined> {
       const idempotencyKey = `message-${++messages}`;
       while (true) {
-        const { app, isDead } = await alive();
+        const { app, isSilent, isGone } = await alive();
         let sent: Sent | undefined;
         let failure: { readonly error: unknown } | undefined;
         void (async () => {
@@ -181,15 +213,15 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
         })().catch((error: unknown) => {
           failure = { error };
         });
-        while (!sent && !failure && !isDead()) await pause();
-        if (failure && !isDead()) throw failure.error;
+        while (!sent && !failure && !isSilent()) await pause();
+        if (failure && !isGone()) throw failure.error;
         if (sent || !isPatient) return sent;
       }
     },
     /** Stops a run, on the next server when nobody knows whether the last one had heard of it. */
     async stop(runId: string): Promise<void> {
       while (true) {
-        const { app, isDead } = await alive();
+        const { app, isSilent, isGone } = await alive();
         let isDone = false;
         let failure: { readonly error: unknown } | undefined;
         app.cancel(runId).then(
@@ -200,9 +232,9 @@ export async function mortalChat(processOf: (n: number) => Mortal) {
             failure = { error };
           },
         );
-        while (!isDone && !failure && !isDead()) await pause();
-        if (failure && !isDead()) throw failure.error;
-        if (isDone && !isDead()) return;
+        while (!isDone && !failure && !isSilent()) await pause();
+        if (failure && !isGone()) throw failure.error;
+        if (isDone && !isGone()) return;
       }
     },
     /** All that the conversation has. */
