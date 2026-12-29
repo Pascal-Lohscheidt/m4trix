@@ -95,7 +95,7 @@ It ends with `m4trix:run.failed` and the kind [`abandoned`](../api-reference/err
 
 - **Three servers in a row have crashed with it.** Maybe the run is the reason. Change the number with `maxAttempts`.
 - **An agent with `.afterCrash('fail')`** was at work.
-- **`recovery.principal` returned `undefined`.**
+- **`recovery.principal` returned `undefined`,** or did not work for 5 minutes. It has 10 seconds for each answer. Runs of other users do not wait for it.
 - **It began with a [transient event](../api-reference/agent-network-event.md#transient-events).** That one is not stored.
 - **A stored event does not fit its schema any more,** see below.
 

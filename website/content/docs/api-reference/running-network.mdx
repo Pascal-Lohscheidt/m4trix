@@ -46,7 +46,7 @@ A network can be started more than once. The apps then share the [store](stores.
 
 | Option | Default | |
 |--------|---------|---|
-| `principal` | `(id) => ({ id })` | Makes the [principal](../guides/auth-multitenant.md) of a run from its id, which is all that is stored of it. May be async. `undefined` fails the run |
+| `principal` | `(id) => ({ id })` | Makes the [principal](../guides/auth-multitenant.md) of a run from its id, which is all that is stored of it. May be async, and take 10 seconds. `undefined` fails the run. When it throws or takes too long, it is asked again for 5 minutes, then the run fails |
 | `maxAttempts` | `3` | After how many crashes in a row a run fails, with the kind [`abandoned`](io-adapters.md#run-lifecycle) |
 | `poll` | `'2 seconds'` | How often the app looks for such runs. It looks more often with a [`lease`](agent-network.md#setup-options) below 10 seconds: five times in a `lease` |
 

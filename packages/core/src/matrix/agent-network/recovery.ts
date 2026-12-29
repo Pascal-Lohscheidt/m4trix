@@ -23,6 +23,7 @@ import { type EarlierWork, readEarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
 import type { EventPlane } from './event-plane.js';
 import { storeKeyOf } from './history.js';
+import { inTime } from './in-time.js';
 import { beatOf, type Ownership } from './ownership.js';
 import { internalsOf } from './plane-internals.js';
 import { type Replay, replayRun } from './replay.js';
@@ -47,6 +48,7 @@ import {
 import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { isFencedError, type RunLedger, type RunRecord } from './stores/run-ledger.js';
+import { createTreeAttempts, type Tree } from './tree-attempts.js';
 
 /**
  * How a started network carries on runs whose process is gone (`network.start({ recovery })`). It
@@ -57,6 +59,9 @@ export type RecoveryOptions = {
    * Makes the principal of a run from its id: that is all that is stored of it. Without it, agents
    * and tools get `{ id }`, without the claims that you gave the run. `undefined`: there is no such
    * principal any more, and the run fails with the kind `abandoned`.
+   *
+   * It has 10 seconds. When it takes longer, or throws, it is asked again for 5 minutes, and then the
+   * run fails with the kind `abandoned`, too. The runs of other principals do not wait for that.
    */
   readonly principal?: (id: string) => Principal | undefined | Promise<Principal | undefined>;
   /** How often it looks for such runs. Default: five times in a `lease`, at least every 2 seconds. */
@@ -75,6 +80,8 @@ type Settings = {
 };
 
 const DEFAULT_ATTEMPTS = 3;
+/** How long `recovery.principal` may take. */
+const PRINCIPAL_MS = 10_000;
 
 /** What `recovery` says, checked; `undefined` when nothing is to be carried on. */
 export function pickRecovery(
@@ -99,11 +106,11 @@ export function pickRecovery(
   return { principal: checked(principal), pollMs, maxAttempts };
 }
 
-/** Rejects when `find` gives something else than the principal it is asked for. */
+/** Rejects when `find` gives something else than the principal it is asked for, or nothing in time. */
 const checked =
   (find: NonNullable<RecoveryOptions['principal']>): PrincipalOf =>
   async (id) => {
-    const principal = await find(id);
+    const principal = await inTime(Promise.resolve(find(id)), PRINCIPAL_MS, 'recovery.principal');
     if (principal === undefined) return undefined;
     assertPrincipal(principal, 'recovery.principal');
     if (principal.id === id) return principal;
@@ -157,7 +164,8 @@ export function createRecovery(own: {
 
   /* ─── Reading ─── */
 
-  const read = async (tree: readonly RunRecord[]): Promise<Found[]> => {
+  /** `isRead` is called when the store has said all: who the principals are, the app has to say. */
+  const read = async (tree: Tree, isRead: () => void): Promise<Found[]> => {
     const ids = new Set(tree.map(({ runId }) => runId));
     const principals = new Map<string, Promise<Principal | undefined>>();
     const principalOf = (id: string): Promise<Principal | undefined> => {
@@ -165,16 +173,12 @@ export function createRecovery(own: {
       principals.set(id, known);
       return known;
     };
-    return Promise.all(
+    const reading = Promise.all(
       tree.map(async (record) => {
         const { key, runId, epoch } = record;
         const data = record.data as RunData;
         const { principalId } = data;
-        const [log, notes, principal] = await Promise.all([
-          store.readRun(key, runId),
-          ledger.notes(record),
-          principalId === undefined ? undefined : principalOf(principalId),
-        ]);
+        const [log, notes] = await Promise.all([store.readRun(key, runId), ledger.notes(record)]);
         const work = readEarlierWork({ epoch, log, notes });
         const [{ ended, begun }, detached] = await Promise.all([
           readEnded(log, principalId, ids),
@@ -185,13 +189,25 @@ export function createRecovery(own: {
           data,
           meta: { runId, contextId: key.contextId },
           work,
-          principal,
           ended,
           detached,
           begunInEnded: begun,
         };
       }),
     );
+    const [runs, found] = await Promise.all([
+      reading.then((runs) => {
+        isRead();
+        return runs;
+      }),
+      Promise.all(
+        tree.map(({ data }) => {
+          const { principalId } = data as RunData;
+          return principalId === undefined ? undefined : principalOf(principalId);
+        }),
+      ),
+    ]);
+    return runs.map((run, i) => ({ ...run, principal: found[i] }));
   };
 
   /** The runs begun in the run of `log` that are over, and how many were begun in all of those. */
@@ -527,17 +543,24 @@ export function createRecovery(own: {
 
   /* ─── Looking ─── */
 
-  /** Trees that are this process's, and that it could not read, or not carry on yet. */
-  let left: Array<readonly RunRecord[]> = [];
   let hasFailed = false;
+  const onStoreAway = (error: unknown): void => {
+    if (!hasFailed && !isStopped) {
+      logger.error(
+        '[m4trix] could not carry on the runs of a process that is gone, trying again:',
+        error,
+      );
+    }
+    hasFailed = true;
+  };
   let hasLostAnswer = false;
 
   /** Whether something of this run is still here, from before another process had it. */
   const isStillHere = ({ runId }: RunRecord): boolean =>
     network.getRunRegistry().has(runId) || !internals.forgetLost(runId);
 
-  /** Takes over a tree of runs: with what `left` has of it, all of that is to be tried again. */
-  const take = async (records: readonly RunRecord[]): Promise<void> => {
+  /** Takes over a tree of runs, and resolves with those that are to be carried on. */
+  const take = async (records: Tree): Promise<Tree> => {
     const runs: RunRecord[] = [];
     for (const record of records) {
       const owed = reportIn(record.data);
@@ -551,7 +574,8 @@ export function createRecovery(own: {
     const crashes = Math.max(0, ...runs.map((record) => record.crashes));
     if (crashes >= maxAttempts) {
       const why = `${crashes} processes in a row have crashed, or were silent for too long, while they had it`;
-      return abandoned.endAll(runs, ownership, starter, why);
+      await abandoned.endAll(runs, ownership, starter, why);
+      return [];
     }
     // Their end was stored, or is about to be told, before the process was gone.
     const open: RunRecord[] = [];
@@ -562,29 +586,35 @@ export function createRecovery(own: {
       if (owed) close([[record, outcomeOf(owed.result)]]);
       else open.push(record);
     }
-    if (open.length === 0) return;
-    if (open.some(isStillHere)) {
-      left.push(open);
-      return;
-    }
-    try {
-      const tree = await read(open);
-      if (isStopped) return;
-      const gone = tree.find(({ data, principal }) => data.principalId !== undefined && !principal);
-      if (gone) {
-        await abandoned.endAll(open, ownership, starter, 'its principal is not known any more');
-        return;
-      }
-      carryOn(tree);
-    } catch (error) {
-      if (isFencedError(error)) {
-        for (const record of open) ownership.forget(record);
-        return;
-      }
-      left.push(open);
-      throw error;
-    }
+    return open;
   };
+
+  const attempts = createTreeAttempts({
+    carryOn: async (open, isRead) => {
+      if (open.some(isStillHere)) return false;
+      try {
+        const tree = await read(open, isRead);
+        if (isStopped) return true;
+        const gone = tree.find(
+          ({ data, principal }) => data.principalId !== undefined && !principal,
+        );
+        if (gone) {
+          await abandoned.endAll(open, ownership, starter, 'its principal is not known any more');
+          return true;
+        }
+        carryOn(tree);
+      } catch (error) {
+        if (!isFencedError(error)) throw error;
+        for (const record of open) ownership.forget(record);
+      }
+      return true;
+    },
+    giveUp: (open, why) => abandoned.endAll(open, ownership, starter, why),
+    askStore: ([record]) => ledger.get((record as RunRecord).key, (record as RunRecord).runId),
+    onAway: onStoreAway,
+    everyMs: beatOf(network.getLeaseMillis()),
+    logger,
+  });
 
   const look = async (): Promise<boolean> => {
     try {
@@ -594,20 +624,16 @@ export function createRecovery(own: {
       hasLostAnswer = false;
       // Held at once: from now on this process says that it is there.
       for (const record of claimed) ownership.hold(record, () => {});
-      const trees = [...left, ...treesOf(claimed)];
-      left = [];
-      const results = await Promise.allSettled(trees.map(take));
-      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      await Promise.all(
+        treesOf(claimed).map(async (records) => {
+          const open = await take(records);
+          if (open.length > 0) await attempts.begin(open);
+        }),
+      );
       hasFailed = false;
-      return trees.length > left.length;
+      return claimed.length > 0;
     } catch (error) {
-      if (!hasFailed && !isStopped) {
-        logger.error(
-          '[m4trix] could not carry on the runs of a process that is gone, trying again:',
-          error,
-        );
-      }
-      hasFailed = true;
+      onStoreAway(error);
       return false;
     }
   };
@@ -635,6 +661,7 @@ export function createRecovery(own: {
     },
     stop: () => {
       isStopped = true;
+      attempts.stop();
       clearTimeout(timer);
       stopTaking();
     },
