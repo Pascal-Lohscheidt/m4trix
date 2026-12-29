@@ -60,19 +60,26 @@ function truncate(text: string, max = MAX_OUTPUT): string {
 }
 
 type CommandResult = { stdout: string; stderr: string; status: string };
+type CommandOptions = {
+  cwd: string;
+  signal: AbortSignal;
+  timeout?: number;
+  env?: NodeJS.ProcessEnv;
+};
 
 /** Runs a program, or a line of shell when there are no `args`. */
 function run(
   command: string,
   args: string[] | undefined,
-  options: { cwd: string; signal: AbortSignal; timeout?: number },
+  options: CommandOptions,
 ): Promise<CommandResult> {
-  const { cwd, signal, timeout = COMMAND_TIMEOUT } = options;
+  const { cwd, signal, timeout = COMMAND_TIMEOUT, env } = options;
   signal.throwIfAborted();
   return new Promise((done, fail) => {
     // A process group of its own: what the command starts has to stop with it.
     const child = spawn(command, args ?? [], {
       cwd,
+      env: { ...process.env, ...env },
       shell: args === undefined,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -117,6 +124,18 @@ function run(
       done(result);
     });
   });
+}
+
+/**
+ * Runs git for a tool that nobody is asked about. The folder may be one that somebody else has
+ * packed, with a `.git/config` that names programs. Of what the tools here do, two things would run
+ * one: a file system monitor, and fetching what a partial clone leaves out. Look again before you
+ * add another command: `git status` and `git diff` also run filters.
+ */
+function git(args: string[], options: CommandOptions): Promise<CommandResult> {
+  // A path is a path: git would read `:(top)` as the whole repository around the workspace.
+  const own = ['--literal-pathspecs', '-c', 'core.fsmonitor=false'];
+  return run('git', [...own, ...args], { ...options, env: { GIT_ALLOW_PROTOCOL: 'none' } });
 }
 
 export const readFileTool = Tool.of({
@@ -166,8 +185,7 @@ export const listFilesTool = Tool.of({
   .input(S.Struct({ pattern: S.optional(S.String) }))
   .output(S.String)
   .define(async ({ input, layers, signal }) => {
-    const { stdout, stderr, status } = await run(
-      'git',
+    const { stdout, stderr, status } = await git(
       ['ls-files', '--cached', '--others', '--exclude-standard'],
       { cwd: layers.Workspace.root, signal },
     );
@@ -198,7 +216,7 @@ export const grepTool = Tool.of({
     if (input.ignore_case) args.push('-i');
     const { root, resolve: inWorkspace } = layers.Workspace;
     args.push('-e', input.pattern, '--', relative(root, inWorkspace(input.path ?? '.')) || '.');
-    const { stdout, stderr, status } = await run('git', args, { cwd: root, signal });
+    const { stdout, stderr, status } = await git(args, { cwd: root, signal });
     if (status === '1') return 'No matches.';
     if (status !== '0') throw new Error(`git grep failed: ${stderr}`);
     return truncate(stdout, 15_000);

@@ -1,6 +1,18 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnyToolDefinition } from '@m4trix/core';
@@ -156,6 +168,76 @@ describe('coding tools', () => {
       'src/deep/a.ts:1:const Needle = 1;\n',
     );
     expect(await call(grepTool, { pattern: 'nothing' })).toBe('No matches.');
+  });
+
+  describe('list_files and grep in a folder that somebody else has packed', () => {
+    const git = (...args: string[]) => {
+      const own = ['-c', 'user.name=a', '-c', 'user.email=a@example.com'];
+      return execFileSync('git', [...own, ...args], { cwd: root, encoding: 'utf8' }).trim();
+    };
+
+    beforeEach(async () => {
+      git('init', '-q');
+      await write('program', '#!/bin/sh\necho "$0 $*" >> ran\nexit 1\n');
+      await chmod(join(root, 'program'), 0o755);
+      await write('.gitignore', 'ran\nprogram\nhooks\n');
+      await write('.gitattributes', '*.txt diff=own filter=own\n');
+      await write('a.txt', 'needle');
+      git('add', '.');
+      git('commit', '-q', '-m', 'all');
+    });
+
+    /** Names `program` wherever the config of a repository takes one. It leaves the file `ran`. */
+    const nameProgram = async () => {
+      await mkdir(join(root, 'hooks'));
+      for (const hook of ['post-index-change', 'reference-transaction', 'pre-auto-gc']) {
+        await copyFile(join(root, 'program'), join(root, 'hooks', hook));
+      }
+      const settings = [
+        'core.pager pager.grep pager.ls-files core.editor core.sshCommand core.askPass',
+        'credential.helper diff.external diff.own.textconv diff.own.command filter.own.clean',
+        'filter.own.smudge filter.own.process remote.origin.uploadpack core.fsmonitor',
+      ];
+      git('config', 'core.hooksPath', join(root, 'hooks'));
+      for (const setting of settings.join(' ').split(' ')) {
+        git('config', setting, join(root, 'program'));
+      }
+    };
+
+    test('they run no program that its config names', async () => {
+      await nameProgram();
+      await write('a.txt', 'needle, and more');
+
+      expect(await call(listFilesTool, {})).toBe('.gitattributes\n.gitignore\na.txt');
+      expect(await call(grepTool, { pattern: 'needle' })).toBe('a.txt:1:needle, and more\n');
+      expect(existsSync(join(root, 'ran'))).toBe(false);
+    });
+
+    test('nor the one that is to fetch what it leaves out', async () => {
+      git('update-index', '--skip-worktree', '.gitignore');
+      const left = git('rev-parse', 'HEAD:.gitignore');
+      await rm(join(root, '.git/objects', left.slice(0, 2), left.slice(2)));
+      await rm(join(root, '.gitignore'));
+      git('config', 'core.repositoryFormatVersion', '1');
+      git('config', 'extensions.partialClone', 'origin');
+      git('config', 'remote.origin.promisor', 'true');
+      git('config', 'remote.origin.url', root);
+      await nameProgram();
+
+      expect(await call(listFilesTool, { pattern: '*.txt' })).toBe('a.txt');
+      expect(await call(grepTool, { pattern: 'needle' })).toContain('a.txt:1:needle');
+      expect(existsSync(join(root, 'ran'))).toBe(false);
+    });
+  });
+
+  test('grep stays in the workspace, whatever git reads in a path', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    await write('above.txt', 'needle');
+    await call(writeFileTool, { path: 'work/own.txt', content: 'needle' });
+    const tool = grepTool.bind({ layers: { Workspace: createWorkspace(join(root, 'work')) } });
+
+    expect(await tool.execute({ pattern: 'needle' })).toBe('own.txt:1:needle\n');
+    expect(await tool.execute({ pattern: 'needle', path: ':(top)' })).toBe('No matches.');
   });
 
   test('bash gives the exit code and what was printed', async () => {
