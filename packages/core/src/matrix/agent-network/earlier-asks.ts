@@ -19,7 +19,10 @@ import type { StoredEvent } from './stores/agent-network-store.js';
 export function recallAsks(asks: RunAsks, work: EarlierWork): void {
   const byId = new Map(work.log.map((event) => [event.meta.eventId, event]));
   const failures = failuresIn(work, byId);
-  const givenUp = new Set(work.notes.handled.flatMap(({ gaveUp = [] }) => gaveUp));
+  const givenUp = new Set([
+    ...work.notes.handled.flatMap(({ gaveUp = [] }) => gaveUp),
+    ...[...work.notes.told.values()].flat().flatMap(({ timedOut = [] }) => timedOut),
+  ]);
   for (const event of work.log) {
     if (!isAsk(event)) continue;
     const { eventId: id, agent = '', causationId = '' } = event.meta;

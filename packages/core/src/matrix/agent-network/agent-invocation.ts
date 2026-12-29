@@ -25,11 +25,23 @@ import type { EventPlane } from './event-plane.js';
 import { isAbortOf, logFailure } from './failure-log.js';
 import { type HistoryScope, readRunBeside, storeKeyOf } from './history.js';
 import { finishedInTime, finishOf, takesLastWords } from './last-words.js';
-import { type MailboxEntry, type Turn, takeFromMailbox, waitingInMailbox } from './mailboxes.js';
+import {
+  type MailboxEntry,
+  returnToMailbox,
+  type Turn,
+  takeFromMailbox,
+  waitingInMailbox,
+} from './mailboxes.js';
 import { createOpenCalls, type OpenCalls } from './open-calls.js';
 import { type Place, withPlace } from './place.js';
 import type { PlaneInternals } from './plane-internals.js';
-import { type AskOptions, type AwaitedEvents, awaitedNames, awaitedResult } from './replies.js';
+import {
+  type AskOptions,
+  AskTimeoutError,
+  type AwaitedEvents,
+  awaitedNames,
+  awaitedResult,
+} from './replies.js';
 import {
   AgentAbortedError,
   agentFailureOutcome,
@@ -41,6 +53,7 @@ import type { RunRecord } from './run-records.js';
 import { createNames } from './step-names.js';
 import { LONG_WAIT } from './stuck-wait.js';
 import { isSureOf } from './sure-of-run.js';
+import { createTold } from './told.js';
 
 type InvocationResult =
   | { readonly _tag: 'returned' }
@@ -234,6 +247,26 @@ export function handleEntry(
           afterCrash: attached.afterCrash,
         })
       : undefined;
+  /** What its logic is told and the log does not say, for when it has to be told that again. */
+  const told =
+    isNoted && attached.afterCrash === 'rerun'
+      ? createTold({
+          earlier: resumed?.work.toldTo(agentId, eventId),
+          isTransient: internals.isTransient,
+          onTaken: (id) => took.push(id),
+          // In order with what it emits, and with what it has taken, which is stored before.
+          write: (note, n) =>
+            new Promise((resolve) => {
+              const done = (): void => {
+                run.unstored.delete(done);
+                resolve();
+              };
+              run.unstored.add(done);
+              const noting = internals.notes.told(run, handling, n, note);
+              if (!internals.enqueue(run, Effect.ensuring(noting, Effect.sync(done)))) done();
+            }),
+        })
+      : undefined;
   const { logger, payloads } = internals;
   const tellDifference = createDifferenceLog({ agentId, runId: meta.runId, logger });
   const stepOf = (event: Envelope, tool: TracedToolCall | undefined): Step => {
@@ -253,6 +286,8 @@ export function handleEntry(
     for (const child of run.children) {
       if (left.has(child.meta.runId)) Effect.runFork(plane.endRun(child.meta, PARENT_ENDED));
     }
+    // What it had taken then, and not this time, it gets as its next events.
+    if (told) returnToMailbox(attached, run, told.leave());
   };
   /** What the ledger is to know of it. */
   const result = () => ({
@@ -274,6 +309,7 @@ export function handleEntry(
       eventId,
       find: (id) => resumed?.work.notes.once.get(id),
       mayBegin: async () => {
+        await told?.keep();
         if (!(await isSureOf(run))) await tooLate();
       },
       keep: async (id, note) => {
@@ -314,6 +350,7 @@ export function handleEntry(
     // The runtime publishes a fold's checkpoint for the invocation, in order with its emits: so
     // the read after it waits for it, and it never outruns an emit made before the compaction.
     publishCheckpoint: ({ name, payload }) => {
+      told?.keep();
       enqueueEmit(name, (settle) => publishForRun([], { name, meta: emitMeta, payload }, settle));
     },
     // Old history never breaks a read: what does not decode is left out, and reported.
@@ -352,6 +389,11 @@ export function handleEntry(
         return taken.map(triggerOf);
       },
     };
+  };
+  /** The same as its logic is to see it. */
+  const toldInbox = (isOver: () => boolean): OpenInbox<Envelope> => {
+    const inbox = inboxOf(isOver);
+    return told?.inbox(inbox, () => run.outcome !== undefined || isOver()) ?? inbox;
   };
   const detachedKeys = createDetachedKeys(agentId, eventId);
   const invokeAndTrace = Effect.fnUntraced(function* (place: Place | undefined) {
@@ -412,6 +454,7 @@ export function handleEntry(
           // Captured now: changing the payload after the emit changes nothing stored.
           internals.payloads.prepareEmit(published, attached);
           const publish = (): void => {
+            if (!internals.isTransient(userEvent.name)) told?.keep();
             enqueueEmit(userEvent.name, (settle) => publishForRun(targets, published, settle));
           };
           if (earlier) earlier.emit(stepOf(published, tool), publish);
@@ -438,15 +481,22 @@ export function handleEntry(
             };
             payloads.prepareEmit(asks, attached);
             const found = earlier?.asked(stepOf(asks, tool));
+            const { timeout } = options;
+            const hasTimedOut =
+              found !== undefined && told?.hasTimedOut(found.it.meta.eventId as string);
             // An answer that is never stored may have come and gone: it is asked for once more.
             const isLost = [awaited].flat().some(({ name }) => internals.isTransient(name));
-            const stored = isLost ? undefined : found?.it;
+            const stored = isLost && !hasTimedOut ? undefined : found?.it;
             if (stored && found?.isOther) {
               tellDifference({ did: 'asked', name: userEvent.name, isNew: false });
             }
             const request = stored ? { ...asks, meta: stored.meta } : asks;
             const correlationId = stored?.meta.eventId ?? id;
             asked.add(correlationId);
+            if (hasTimedOut && timeout !== undefined) {
+              const error = new AskTimeoutError(userEvent.name, timeout);
+              return openCalls.settle(Effect.fail(error), invocation);
+            }
             const answer = askInRun({
               asks: run.asks,
               request,
@@ -475,11 +525,18 @@ export function handleEntry(
               }),
               enqueue: (around) => {
                 if (stored) return enqueue(around(Effect.void));
+                told?.keep();
                 enqueueEmit(userEvent.name, (settle) =>
                   around(publishForRun(targets, request, settle, { isRequest: true })),
                 );
               },
-            });
+            }).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (error instanceof AskTimeoutError) told?.timedOut(correlationId);
+                }),
+              ),
+            );
             return awaitedResult(awaited, await openCalls.settle(answer, invocation));
           },
           link,
@@ -497,6 +554,7 @@ export function handleEntry(
           earlier,
           stepOf,
           tellDifference,
+          told,
           keyOf: internals.notes.areKept(run) ? detachedKeys : () => undefined,
           onBegun: ({ run }) => {
             if (isNoted) opening.push(run.awaitStored);
@@ -505,7 +563,7 @@ export function handleEntry(
         layers,
         history,
         foldReader,
-        inbox: inboxOf(() => signal.aborted || invocation.isOver()),
+        inbox: toldInbox(() => signal.aborted || invocation.isOver()),
         hasAgent: internals.hasAgent,
         principal,
         attempt,

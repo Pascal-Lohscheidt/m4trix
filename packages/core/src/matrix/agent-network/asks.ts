@@ -179,12 +179,14 @@ export function askInRun({
     return matches;
   };
   /** The answer, when `next` gives the first one to come from now on. */
-  const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope> => {
-    if (!earlier) return next;
-    // Looked for once it is waited for: so none gets lost in between.
+  const answerOr = (next: Effect.Effect<Envelope>): Effect.Effect<Envelope, AskTimeoutError> => {
+    const wait = awaitReplyWithin(next, request.name, timeout);
+    if (!earlier) return wait;
+    // Looked for once it is waited for: so none gets lost in between. How long the store needs for that
+    // counts towards no `timeout`: who had an answer the first time has to get it again.
     return Effect.flatMap(earlier.answers, (answers) => {
       const first = answers.find(isReply);
-      return first ? Effect.succeed(first) : next;
+      return first ? Effect.succeed(first) : wait;
     });
   };
   return Effect.suspend(() => {
@@ -198,11 +200,11 @@ export function askInRun({
           ask.isAnswer = isReply;
           return publish;
         }),
-        Effect.flatMap((reply) => Deferred.succeed(published, answerOr(reply))),
+        Effect.flatMap((reply) => Deferred.succeed(published, reply)),
       ),
     );
     return Deferred.await(published).pipe(
-      Effect.flatMap((reply) => awaitReplyWithin(reply, request.name, timeout)),
+      Effect.flatMap(answerOr),
       Effect.raceFirst(Deferred.await(ask.failure)),
       Effect.ensuring(
         Effect.suspend(() => {

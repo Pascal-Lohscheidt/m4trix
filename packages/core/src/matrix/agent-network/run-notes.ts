@@ -7,6 +7,7 @@ import type { Envelope, RunMeta } from './envelope.js';
 import { NetworkStoreError, serializeError } from './run-lifecycle.js';
 import type { RunRecord } from './run-records.js';
 import { isFencedError, type RunLedger } from './stores/run-ledger.js';
+import type { ToldNote } from './told.js';
 
 /**
  * What the ledger keeps of a run besides its events, for the process that carries it on when this one
@@ -65,6 +66,21 @@ const ONCE = 'once';
 const onceId = ({ agentId, trigger }: Handling, id: string): string =>
   JSON.stringify([ONCE, agentId, trigger.meta.eventId, id]);
 
+/**
+ * What the logic of an agent was told, and the log does not say (see `ToldNote`): the `n`-th of its
+ * notes. It is written before the next thing that the agent does is stored, or begins.
+ *
+ * - The process dies right before it: the logic is told what is there then, and may do other things.
+ * - Right after it: it is told the same again.
+ */
+const TOLD = 'told';
+const toldId = ({ agentId, trigger }: Handling, n: number): string =>
+  JSON.stringify([TOLD, agentId, trigger.meta.eventId, n]);
+
+/** Names an invocation by its agent and the id of the event that it handles. */
+export const invocationKey = (agentId: string, eventId: string): string =>
+  JSON.stringify([agentId, eventId]);
+
 /** What an earlier process has noted of a run. */
 export type EarlierNotes = {
   readonly handled: ReadonlyArray<
@@ -74,6 +90,8 @@ export type EarlierNotes = {
   readonly begun: ReadonlyArray<{ readonly agentId: string; readonly eventId: string }>;
   /** What came of the steps of `ctx.once`, by their ids. */
   readonly once: ReadonlyMap<string, OnceNote>;
+  /** What the logic of agents was told, by `invocationKey`. */
+  readonly told: ReadonlyMap<string, readonly ToldNote[]>;
 };
 
 /** Reads the notes of a run. Of those that another version wrote, it leaves out what it does not know. */
@@ -83,14 +101,20 @@ export function readNotes(
   const handled: Array<EarlierNotes['handled'][number]> = [];
   const begun: Array<EarlierNotes['begun'][number]> = [];
   const once = new Map<string, OnceNote>();
+  const told = new Map<string, ToldNote[]>();
   for (const { id, value } of notes) {
     const [kind, agentId, eventId, step] = partsOf(id);
     if (agentId === undefined || eventId === undefined) continue;
     if (kind === HANDLED) handled.push({ ...(value as HandledNote), agentId, eventId });
     if (kind === BEGUN) begun.push({ agentId, eventId });
     if (kind === ONCE && step !== undefined) once.set(step, value as OnceNote);
+    if (kind === TOLD && step !== undefined) {
+      const own = told.get(invocationKey(agentId, eventId)) ?? [];
+      told.set(invocationKey(agentId, eventId), own);
+      own[Number(step)] = value as ToldNote;
+    }
   }
-  return { handled, begun, once };
+  return { handled, begun, once, told };
 }
 
 const partsOf = (id: string): readonly string[] => {
@@ -144,6 +168,16 @@ export type RunNotes = {
     id: string,
     note: OnceNote,
   ) => Effect.Effect<OnceNote>;
+  /**
+   * Notes what the agent was told, as the `n`-th note of that. When it cannot be stored, the run is
+   * over by then.
+   */
+  readonly told: (
+    run: RunRecord,
+    handling: Handling,
+    n: number,
+    note: ToldNote,
+  ) => Effect.Effect<void>;
 };
 
 export function createRunNotes(options: {
@@ -229,9 +263,15 @@ export function createRunNotes(options: {
     return writeOrFail(run, handling, onceId(handling, id), note, what);
   };
 
+  const told: RunNotes['told'] = (run, handling, n, note) => {
+    const what = `a note of what agent "${handling.agentId}" got from its inbox, or waited for`;
+    return Effect.asVoid(writeOrFail(run, handling, toldId(handling, n), note, what));
+  };
+
   return {
     begun,
     once,
+    told,
     areKept: (run) => ledger?.durable === true && run.place?.ref() !== undefined,
     handled,
     handledSoon: (run, handling, result) => {

@@ -242,6 +242,28 @@ export function takeFromMailbox(agent: AttachedAgent, run: RunRecord, wants: Wan
   return taken.map(({ envelope }) => envelope);
 }
 
+/**
+ * Puts events at the front of its mailbox, for an agent that is at work: it handles them next, before
+ * all that waits.
+ */
+export function returnToMailbox(
+  { agentId, subscribedTo }: AttachedAgent,
+  run: RunRecord,
+  events: ReadonlyArray<{
+    readonly envelope: Envelope;
+    readonly channels?: readonly string[] | undefined;
+  }>,
+): void {
+  const mailbox = run.mailboxes.get(agentId);
+  if (!mailbox) return;
+  const entries = events.map(({ envelope, channels = [] }): MailboxEntry => {
+    const channel = channels.find((it) => subscribedTo.has(it as ChannelName)) as ChannelName;
+    return { envelope, channel, transient: false };
+  });
+  mailbox.entries.unshift(...entries);
+  for (const _ of entries) beginWork(run);
+}
+
 /** Drops the run's queued events and releases publishers waiting for mailbox room. */
 export function closeMailboxes(run: RunRecord): void {
   for (const mailbox of run.mailboxes.values()) {

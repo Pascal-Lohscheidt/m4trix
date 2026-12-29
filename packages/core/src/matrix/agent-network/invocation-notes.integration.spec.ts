@@ -276,7 +276,7 @@ describe('the note of an invocation', () => {
   });
 
   test('names the events that the agent took from its inbox: they are handled as well', async () => {
-    const { app, notes, stored } = await startWith([
+    const { app, notes, stored, calls } = await startWith([
       Agent.of('writer')
         .listensTo([Go])
         .emits([Draft])
@@ -300,10 +300,17 @@ describe('the note of an invocation', () => {
     const events = await stored('chat');
     const [first, second] = events.filter(({ name }) => name === 'draft');
 
-    expect(notes().find(({ id }) => id[1] === 'reader')).toEqual({
-      id: ['handled', 'reader', first?.meta.eventId],
-      value: { took: [second?.meta.eventId] },
-    });
+    const own = notes().filter(({ id }) => id[1] === 'reader');
+    expect(own.map(({ id }) => id)).toEqual([
+      ['told', 'reader', first?.meta.eventId, 0],
+      ['handled', 'reader', first?.meta.eventId],
+    ]);
+    expect(own[1]?.value).toEqual({ took: [second?.meta.eventId] });
+    // What the inbox said is stored before anything that comes of it.
+    const isTold = ({ args }: (typeof calls)[number]) => String(args[1]).startsWith('["told"');
+    const isDone = ({ args }: (typeof calls)[number]) => (args[1] as StoredEvent).name === 'done';
+    const writes = calls.filter(({ call }) => call === 'append' || call === 'runs.note');
+    expect(writes.findIndex(isTold)).toBe(writes.findIndex(isDone) - 1);
   });
 
   test('that the store does not take ends nothing: the agent would only run again', async () => {

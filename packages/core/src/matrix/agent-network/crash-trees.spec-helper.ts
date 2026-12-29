@@ -1,6 +1,7 @@
 import { Schema as S } from 'effect';
 import { expect } from 'vitest';
 import { Agent } from '../agent.js';
+import type { OpenInbox } from '../inbox.js';
 import type { Principal } from '../principal.js';
 import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
@@ -25,6 +26,9 @@ import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
  * What the agents do is the same whenever they do it, and nothing of a tree is cut short by another
  * part of it. So a tree without a crash has the same events every time, only their order differs, and
  * the names of who did it: `#...#` in what they say, another one each time that something is done.
+ *
+ * What depends on the time is only: which notes an agent finds in its inbox at once, and whether it gets
+ * an answer that comes late. No matter which, everything after it has to go with it.
  */
 
 /** What an agent does in a run. */
@@ -46,9 +50,17 @@ export type PlanStep = { readonly id: string; readonly pause: number } & (
       /** The call of the tool has an id. */
       readonly isNamed: boolean;
     }
+  | {
+      /**
+       * Only with the end `rest`. `read`: takes what is in its inbox, pays for it, and says so; others
+       * write to it meanwhile. `late`: asks somebody who may need longer than it waits.
+       */
+      readonly do: 'read' | 'late';
+    }
   | { readonly do: 'run' | 'start' | 'abandon' | 'detach'; readonly plan: Plan }
 );
 
+const PLAIN = { fails: false, isNamed: false };
 let ids = 0;
 export function drawPlan(random: Random, level = 0): Plan {
   const id = `${level}-${++ids}`;
@@ -64,7 +76,12 @@ export function drawPlan(random: Random, level = 0): Plan {
   const steps = Array.from({ length: random.upTo(3) + (level === 0 ? 1 : 0) }, (_, n): PlanStep => {
     const step = { id: `${id}.${n}`, pause: random.upTo(3) * 10 };
     if (level === 2 || random.chance(0.5)) {
-      const what = random.oneOf(['emit', 'ask', 'once', 'tool'] as const);
+      const what = random.oneOf([
+        ...(['emit', 'ask', 'once', 'tool', 'read', 'read', 'late', 'late'] as const),
+      ]);
+      if (what === 'read' || what === 'late') {
+        return { ...step, ...(end === 'rest' ? { do: what } : { do: 'emit', ...PLAIN }) };
+      }
       const how = { fails: random.chance(0.3), isNamed: random.chance(0.5) };
       return { ...step, ...how, do: what };
     }
@@ -80,7 +97,10 @@ export function drawPlan(random: Random, level = 0): Plan {
 
 const Grow = AgentNetworkEvent.of('grow', S.Struct({ plan: S.Unknown }));
 const Grown = AgentNetworkEvent.of('grown', S.Struct({ id: S.String, by: S.String }));
-const Question = AgentNetworkEvent.of('question', S.Struct({ id: S.String, fails: S.Boolean }));
+const Question = AgentNetworkEvent.of(
+  'question',
+  S.Struct({ id: S.String, fails: S.Boolean, isSlow: S.optionalKey(S.Boolean) }),
+);
 const Reply = AgentNetworkEvent.of('reply', S.Struct({ id: S.String, by: S.String }));
 /** What came of a step. Somebody listens to it when `isHeard`. */
 const Did = AgentNetworkEvent.of(
@@ -88,6 +108,11 @@ const Did = AgentNetworkEvent.of(
   S.Struct({ id: S.String, value: S.String, isHeard: S.Boolean }),
 );
 const Seen = AgentNetworkEvent.of('seen', S.Struct({ id: S.String }));
+/** Has somebody write three notes, one after the other. */
+const Nudge = AgentNetworkEvent.of('nudge', S.Struct({ id: S.String }));
+const Note = AgentNetworkEvent.of('note', S.Struct({ id: S.String }));
+/** That its author has read these notes. */
+const Heard = AgentNetworkEvent.of('heard', S.Struct({ ids: S.Array(S.String) }));
 const Rang = AgentNetworkEvent.of('rang', S.Struct({ id: S.String, status: S.String }));
 
 const sleep = (millis: number) => new Promise<void>((resolve) => setTimeout(resolve, millis));
@@ -101,6 +126,8 @@ type Deeds = {
   names: number;
   /** The keys that the steps of `ctx.once` got, and what they returned. */
   readonly once: Map<string, { readonly keys: Set<string>; readonly results: string[] }>;
+  /** The keys with which each note was paid for. */
+  readonly paid: Map<string, Set<string>>;
   /** What was wrong where nobody else would hear of it. */
   readonly wrong: string[];
 };
@@ -132,11 +159,30 @@ const agentsOf = (process: string, deeds: Deeds) => {
       return `${reply} ${await onceIn(id, once)}`;
     });
   const node = Agent.of('node')
-    .listensTo([Grow])
-    .emits([Grow, Grown, Question, Did, Seen])
+    .listensTo([Grow, Note])
+    .emits([Grow, Grown, Question, Did, Seen, Nudge, Heard])
     .tools([check])
     .logic(async (context) => {
-      const { triggerEvent, principal, run, start, ask, tools, once, emit } = context;
+      const { triggerEvent, principal, run, start, ask, tools, once, emit, inbox } = context;
+      /** Reads what is there, together with `first`. */
+      const read = async (key: string, first: readonly string[] = []): Promise<void> => {
+        const isThere = inbox.has([Note]);
+        const seen = (inbox as unknown as OpenInbox<unknown>).peek([Note]).length;
+        const notes = inbox.take([Note]).map(({ payload }) => payload.id);
+        if (isThere !== notes.length > 0 || seen !== notes.length) {
+          deeds.wrong.push(`${key}: ${isThere} and ${seen}, but got ${notes.length}`);
+        }
+        const ids = [...first, ...notes];
+        if (ids.length === 0) return;
+        await once(key, async ({ idempotencyKey }) => {
+          for (const id of ids) {
+            deeds.paid.set(id, (deeds.paid.get(id) ?? new Set()).add(idempotencyKey));
+          }
+          await sleep(5);
+        });
+        emit(Heard.make({ ids }));
+      };
+      if (triggerEvent.name === 'note') return read('read', [triggerEvent.payload.id]);
       const plan = triggerEvent.payload.plan as Plan;
       const isHeard = plan.end === 'rest';
       if ((principal?.claims as { plan?: string } | undefined)?.plan !== 'gold')
@@ -160,6 +206,24 @@ const agentsOf = (process: string, deeds: Deeds) => {
             const { id, fails, isNamed } = step;
             const options = isNamed ? { toolCallId: `call ${id}` } : undefined;
             return tools.get(check).execute({ id, fails }, options);
+          }
+          case 'read':
+            emit(Nudge.make({ id: step.id }));
+            await sleep(30);
+            await read(`${step.id} first`);
+            // All at once would ask in another order the second time.
+            if (!plan.isParallel) {
+              await sleep(20);
+              await read(`${step.id} then`);
+            }
+            return 'read';
+          case 'late': {
+            const { id } = step;
+            const question = Question.make({ id, fails: false, isSlow: true });
+            const said = await ask(question, Reply, { timeout: 60 }).then(({ by }) => by, errorOf);
+            emit(Seen.make({ id: `${id} ${said}` }));
+            await onceIn(id, once);
+            return said;
           }
           case 'run': {
             const { event, contextId } = child(step);
@@ -195,9 +259,18 @@ const agentsOf = (process: string, deeds: Deeds) => {
     .parallel(3)
     .concurrency(2)
     .logic(async ({ triggerEvent: { payload }, emit }) => {
-      await sleep(15);
+      await sleep(payload.isSlow ? 50 : 15);
       if (payload.fails) throw new Error(`no reply to ${payload.id}`);
       emit(Reply.make({ id: payload.id, by: by() }));
+    });
+  const writer = Agent.of('writer')
+    .listensTo([Nudge])
+    .emits([Note])
+    .logic(async ({ triggerEvent: { payload }, emit }) => {
+      for (const n of [0, 1, 2]) {
+        emit(Note.make({ id: `${payload.id}/${n}` }));
+        await sleep(15);
+      }
     });
   const listener = Agent.of('listener')
     .listensTo([Did, ChildRunEnded])
@@ -211,7 +284,7 @@ const agentsOf = (process: string, deeds: Deeds) => {
       const { contextId, status } = triggerEvent.payload;
       if (!contextId.endsWith(QUIET)) emit(Rang.make({ id: contextId, status }));
     });
-  return [node, helper, listener];
+  return [node, helper, writer, listener];
 };
 
 const LEASE = 1_000;
@@ -220,7 +293,7 @@ const TICK = 50;
 /** Processes that grow one tree, and all that they have stored, in its order. */
 export function createForest(random: Random) {
   const stored: StoredEvent[] = [];
-  const deeds: Deeds = { names: 0, once: new Map(), wrong: [] };
+  const deeds: Deeds = { names: 0, once: new Map(), paid: new Map(), wrong: [] };
   const store = onEachWrite(createInMemoryNetworkStore({ durable: true }), async (event, goOn) => {
     if (random.chance(0.3)) await sleep(random.upTo(3) * 5);
     if (!(await goOn())) return;
@@ -309,7 +382,11 @@ function readTree(stored: readonly StoredEvent[]) {
 export function summaryOf(stored: readonly StoredEvent[]): string[] {
   const { planOf } = readTree(stored);
   const anonymous = (text: string): string =>
-    text.replace(/#[^#]+#/g, '#').replace(/\b\d+ms\b/g, 'a while');
+    text
+      .replace(/#[^#]+#/g, '#')
+      .replace(/\b\d+ms\b/g, 'a while')
+      // For those that may be late.
+      .replace(/error: No reply to [^,}]* within a while/g, '#');
   return stored
     .flatMap((event): string[] => {
       const { name, meta } = event;
@@ -325,6 +402,8 @@ export function summaryOf(stored: readonly StoredEvent[]): string[] {
         }
         case 'grow':
           return [`grow ${plan}`];
+        case 'heard':
+          return payloadOf<{ ids: string[] }>(event).ids.map((id) => `heard ${id}`);
         default:
           if (!isRunEndEnvelope(event)) return [anonymous(`${name} ${JSON.stringify(payload)}`)];
           // The report of a detached run may have begun a run of its own, or not.
@@ -356,6 +435,8 @@ export function usageOf(stored: readonly StoredEvent[]): Record<string, number> 
  *   that;
  * - what an agent went on with is the first answer that there was: of an `ask`, of a run, of a step of
  *   `ctx.once`, which is known to the outside by one key, whoever takes it;
+ * - each note is read once, and paid for once, by whom it was read;
+ * - who heard that nobody answers in time, never hears an answer after all;
  * - an agent has the claims of the principal in every process.
  *
  * That nothing is missing is for `summaryOf` to say.
@@ -374,7 +455,12 @@ export async function expectWhole(
   const at = (event: StoredEvent | undefined): number => placeOf.get(event?.meta.eventId) ?? -1;
   const named = stored
     .filter(({ name }) => ['did', 'seen', 'rang', 'grown', 'question', 'reply'].includes(name))
-    .map((event) => `${event.name} ${idIn(event)}`);
+    .map((event) => `${event.name} ${idIn(event)}`)
+    .concat(
+      stored
+        .filter(({ name }) => name === 'heard')
+        .flatMap((event) => payloadOf<{ ids: string[] }>(event).ids),
+    );
   expect(
     named.filter((name, i) => named.indexOf(name) !== i),
     'done twice',
@@ -444,6 +530,13 @@ export async function expectWhole(
         saidIn('reply', step.id) ??
         `error: Agent "helper" failed on "question": no reply to ${step.id}`;
       if (step.do === 'ask') expect(value, step.id).toBe(reply());
+      if (step.do === 'late') {
+        const heard = stored.filter(
+          (event) => event.name === 'seen' && idIn(event).startsWith(`${step.id} `),
+        );
+        expect(heard.map(idIn), step.id).toEqual([`${step.id} ${value}`]);
+        if (!value?.startsWith('error: No reply')) expect(value, step.id).toBe(reply());
+      }
       if (step.do === 'once') expect(value, step.id).toBe(onceOf(step.id));
       if (step.do === 'tool') expect(value, step.id).toBe(`${reply()} ${onceOf(step.id)}`);
       if (step.do === 'run' && step.plan.end === 'answer') {
@@ -453,6 +546,7 @@ export async function expectWhole(
     }
   };
   expectSteps(plan);
+  for (const [id, keys] of deeds.paid) expect(keys.size, `payments for ${id}`).toBe(1);
   const keys = [...deeds.once.values()].flatMap(({ keys }) => [...keys]);
   expect(new Set(keys).size, 'keys of their own').toBe(keys.length);
   expect(deeds.wrong).toEqual([]);

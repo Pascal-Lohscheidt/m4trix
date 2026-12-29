@@ -164,6 +164,49 @@ describe('ctx.run after a crash', () => {
     ]);
   });
 
+  it.each(['run', 'start'] as const)('does not begin one that was refused (%s)', async (how) => {
+    const servers = deployment();
+    const [a, b] = [until('dig first', 'heard a'), until()];
+    let finish = (): void => {};
+    const isFinished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const agents = (step: Step, by: string) => [
+      Agent.of('boss')
+        .listensTo([Go])
+        .emits([Dig, Heard])
+        .logic(async ({ run, start, emit }) => {
+          const options = { contextId: 'a', whenBusy: 'reject' } as const;
+          const dig = Dig.make({ job: 'a' });
+          const begun: Promise<unknown> =
+            how === 'run' ? run(dig, { until: Dug, ...options }) : start(dig, options);
+          const what = await begun.then(
+            () => 'begun',
+            (error: Error) => `${error.name}: ${error.message}`,
+          );
+          emit(Heard.make({ what }));
+          await step('heard a');
+          emit(Heard.make({ what: `still ${what}` }));
+        }),
+      digger(by, (name) => (name === 'dig first' ? isFinished : step(name))),
+    ];
+    const first = await servers.start(agents(a.step, 'a'));
+    await first.app.start(Dig.make({ job: 'first' }), { contextId: 'a', runId: 'first' });
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await waitUntil(() => expect(a.did).toContain('heard a'));
+    finish();
+    await untilOver(servers, 'first', 'a');
+    await wait(SECOND);
+    first.kill();
+    const next = await servers.start(agents(b.step, 'b'));
+    await untilOver(servers, 'r');
+    const busy =
+      'ConversationBusyError: The conversation "a" is busy with the run "first": whenBusy is "reject"';
+    expect(await heardIn(servers)).toEqual([busy, `still ${busy}`]);
+    expect(await servers.log('a')).toEqual(['dig', 'dug', 'run.completed']);
+    expect(next.warn).not.toHaveBeenCalled();
+  });
+
   it('ends one that its agent does not come to any more, once that is done', async () => {
     const servers = deployment();
     const a = until('dig a');

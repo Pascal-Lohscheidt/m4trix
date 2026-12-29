@@ -1,14 +1,18 @@
 import { Deferred, Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { closeLastWords, openLastWords } from './last-words.js';
 import type { RunRecord } from './run-records.js';
 import { isSureOf } from './sure-of-run.js';
 
-const runWith = (isHeld?: () => true | Promise<boolean>, outcome?: object) =>
-  ({
+const runWith = (isHeld?: () => true | Promise<boolean>, status?: string) => {
+  const run = {
     ended: Deferred.makeUnsafe<void>(),
     ...(isHeld && { place: { isHeld } }),
-    ...(outcome && { outcome }),
-  }) as unknown as RunRecord;
+    ...(status && { outcome: { status } }),
+  } as unknown as RunRecord;
+  openLastWords(run);
+  return run;
+};
 
 describe('isSureOf', () => {
   it('is certain of a run that no store has', () => {
@@ -31,8 +35,16 @@ describe('isSureOf', () => {
   });
 
   it('asks also for the last words of a run that is over', async () => {
-    const run = runWith(async () => true, { status: 'completed' });
+    const run = runWith(async () => true, 'cancelled');
     Effect.runSync(Deferred.succeed(run.ended, undefined as never));
     expect(await isSureOf(run)).toBe(true);
+  });
+
+  it('is not when the run is over and takes no more of them', () => {
+    expect(isSureOf(runWith(undefined, 'completed'))).toBe(false);
+    const run = runWith(undefined, 'cancelled');
+    expect(isSureOf(run)).toBe(true);
+    closeLastWords(run);
+    expect(isSureOf(run)).toBe(false);
   });
 });

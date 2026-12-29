@@ -30,6 +30,9 @@ type NameOf<TEvent> = TEvent extends { readonly name: infer N extends string } ?
  * conversation with `whenBusy: 'steer'`. What it does not take, it gets as its next event. So it
  * does with what others `ask` it: that is never in here, as the answer to a question is what the
  * agent emits while it handles that.
+ *
+ * When the logic runs again after a crash, the inbox says the same as before, call by call, and then
+ * what is there now.
  */
 export type AgentInbox<TEvent> = {
   /**

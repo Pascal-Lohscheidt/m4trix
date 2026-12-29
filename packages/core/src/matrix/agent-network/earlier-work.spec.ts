@@ -22,6 +22,21 @@ describe('readNotes', () => {
     ];
     expect(readNotes(notes).handled).toEqual([{ agentId: 'writer', eventId: 'e1', took: ['e2'] }]);
   });
+
+  it('has what each agent was told in the order in which it was', () => {
+    const notes = [1, 0].map((n) => note(['told', 'writer', 'e1', n], { timedOut: [`q${n}`] }));
+    const work = readEarlierWork({ epoch: 2, log: [], notes });
+    const told = [{ timedOut: ['q0'] }, { timedOut: ['q1'] }];
+    expect(work.toldTo('writer', 'e1')).toEqual({ notes: told, held: new Map() });
+    expect(work.toldTo('writer', 'e2')).toBeUndefined();
+    // Of a process with an older version, which has noted nothing of that.
+    const old = readEarlierWork({
+      epoch: 2,
+      log: [],
+      notes: [note(['begun', 'writer', 'e1'], {})],
+    });
+    expect(old.toldTo('writer', 'e1')).toBeUndefined();
+  });
 });
 
 describe('readEarlierWork', () => {

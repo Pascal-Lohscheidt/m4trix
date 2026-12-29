@@ -1,4 +1,4 @@
-import { Effect, Result } from 'effect';
+import { Effect, References, Result } from 'effect';
 import { recallAsks } from './earlier-asks.js';
 import type { EarlierWork } from './earlier-work.js';
 import type { Envelope, RunMeta } from './envelope.js';
@@ -12,6 +12,7 @@ import {
   type RunOutcome,
 } from './run-lifecycle.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
+import { takenIn } from './told.js';
 
 /** A run that this process carries on, and what there is to say in it first. */
 export type Replay = {
@@ -36,6 +37,8 @@ type Pending = {
   readonly envelope: Envelope;
   readonly channels: StoredEvent['channels'];
   readonly isFor: (agentId: string) => boolean;
+  /** Those that it is for. */
+  readonly agentIds: ReadonlySet<string>;
 };
 
 /**
@@ -78,13 +81,23 @@ export const replayRun = (replay: Replay): Effect.Effect<void> =>
     };
     yield* internals.tellRun(recovered, { toAgents: false });
     for (const { envelope, toAgents } of unsaid()) yield* internals.tellRun(envelope, { toAgents });
-    for (const { envelope, channels, isFor } of pending.success) {
-      if (envelope.name === RunLifecycleEvent.childEnded) {
-        // What agents get without it says at least how the run ended.
-        yield* Effect.ignore(Effect.tryPromise(() => recall(envelope)));
-      }
-      yield* internals.deliverAgain(envelope, channels, isFor);
+    for (const { envelope } of pending.success) {
+      if (envelope.name !== RunLifecycleEvent.childEnded) continue;
+      // What agents get without it says at least how the run ended.
+      yield* Effect.ignore(Effect.tryPromise(() => recall(envelope)));
     }
+    // All of it before the first agent begins, which may look at once for what else there is.
+    const heldFor = holdTaken(replay, pending.success);
+    const deliver = Effect.forEach(
+      pending.success,
+      (it) => {
+        const { envelope, channels, isFor } = it;
+        const isHeldFor = (id: string): boolean => heldFor.get(it)?.has(id) === true;
+        return internals.deliverAgain(envelope, channels, (id) => isFor(id) && !isHeldFor(id));
+      },
+      { discard: true },
+    );
+    yield* Effect.provideService(deliver, References.PreventSchedulerYield, true);
     internals.isUpToDate(run);
   });
 
@@ -118,7 +131,33 @@ function pendingIn({ internals, work, isForAgents }: Replay): Result.Result<Pend
           'so that stored events still do',
       );
     }
-    pending.push({ envelope: { name, meta, payload: payload.success }, channels, isFor });
+    const envelope = { name, meta, payload: payload.success };
+    pending.push({ envelope, channels, isFor, agentIds: new Set(agentIds) });
   }
   return Result.succeed(pending);
+}
+
+/**
+ * Keeps for each agent what it had taken from its inbox while it handled an event that it is given
+ * again: it is to get that there, and not as an event of its own. Returns for which agents.
+ */
+function holdTaken(
+  { internals, work }: Replay,
+  pending: readonly Pending[],
+): ReadonlyMap<Pending, ReadonlySet<string>> {
+  const heldFor = new Map<Pending, Set<string>>();
+  const byId = new Map(pending.map((it) => [it.envelope.meta.eventId, it]));
+  for (const { envelope, agentIds } of pending) {
+    for (const agentId of agentIds) {
+      const told = work.toldTo(agentId, envelope.meta.eventId as string);
+      if (!told || internals.agentOf(agentId)?.afterCrash !== 'rerun') continue;
+      for (const id of takenIn(told.notes)) {
+        const it = byId.get(id);
+        if (!it?.agentIds.has(agentId)) continue;
+        told.held.set(id, it);
+        heldFor.set(it, (heldFor.get(it) ?? new Set()).add(agentId));
+      }
+    }
+  }
+  return heldFor;
 }

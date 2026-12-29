@@ -6,8 +6,9 @@ import {
   RunLifecycleEvent,
 } from './run-lifecycle.js';
 import type { AgentErrorPayload } from './run-lifecycle.js';
-import { type EarlierNotes, readNotes } from './run-notes.js';
+import { type EarlierNotes, invocationKey, readNotes } from './run-notes.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
+import type { EarlierTold } from './told.js';
 
 /**
  * What the processes before this one have done of a run, as its events and its notes say. An
@@ -23,6 +24,8 @@ export type EarlierWork = {
   readonly isHandled: (agentId: string, eventId: string) => boolean;
   /** Which attempt it is for an agent that is given the event now. */
   readonly attemptAt: (eventId: string) => number;
+  /** What the logic of the agent was told when it handled the event. */
+  readonly toldTo: (agentId: string, eventId: string) => EarlierTold | undefined;
   /** The agents that had something to do with it. */
   readonly agentIds: ReadonlySet<string>;
   /** What its own agents and tools have reported, as far as they were done. */
@@ -37,8 +40,6 @@ export type EarlierWork = {
 const isFromOutside = (event: StoredEvent): boolean =>
   isReport(event) || (event.meta.agent === undefined && !isReservedEventName(event.name));
 
-const idOf = (agentId: string, eventId: string): string => JSON.stringify([agentId, eventId]);
-
 export function readEarlierWork(run: {
   /** That of its record. */
   readonly epoch: number;
@@ -52,9 +53,12 @@ export function readEarlierWork(run: {
   let usage: RunUsage | undefined;
   for (const { agentId, eventId, took = [], usage: spent } of notes.handled) {
     agentIds.add(agentId);
-    for (const id of [eventId, ...took]) handled.add(idOf(agentId, id));
+    for (const id of [eventId, ...took]) handled.add(invocationKey(agentId, id));
     if (spent) usage = mergeUsage(usage, spent);
   }
+  const told = new Map(
+    [...notes.told].map(([key, notes]): [string, EarlierTold] => [key, { notes, held: new Map() }]),
+  );
   const storedIn = new Map<string, number>();
   let attempt = 1;
   let durableEvents = 0;
@@ -65,15 +69,16 @@ export function readEarlierWork(run: {
     if (!isReservedEventName(name)) durableEvents++;
     // Told, so noted as well, unless the store did not take that.
     if (name === RunLifecycleEvent.agentError && meta.causationId !== undefined) {
-      handled.add(idOf((payload as AgentErrorPayload).agentId, meta.causationId));
+      handled.add(invocationKey((payload as AgentErrorPayload).agentId, meta.causationId));
     }
   }
   return {
     attempt: epoch,
     log,
     notes,
-    isHandled: (agentId, eventId) => handled.has(idOf(agentId, eventId)),
+    isHandled: (agentId, eventId) => handled.has(invocationKey(agentId, eventId)),
     attemptAt: (eventId) => epoch - (storedIn.get(eventId) ?? epoch) + 1,
+    toldTo: (agentId, eventId) => told.get(invocationKey(agentId, eventId)),
     agentIds,
     usage,
     durableEvents,

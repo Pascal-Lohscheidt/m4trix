@@ -1,18 +1,22 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
+import { Tool } from '../tool.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import { contextId, soon, useFakeProcesses } from './processes.spec-helper.js';
 import {
   type Deployment,
+  type DieAt,
   deployment,
   SECOND,
+  startWith,
   untilOver,
   wait,
   waitUntil,
 } from './recovery.spec-helper.js';
 import type { AskOptions } from './replies.js';
 import type { ReplyTarget } from './run-control.js';
+import { connectionTo } from './stores/connection.spec-helper.js';
 
 /** An `ask` whose process dies finds its request, and the answer to it, in the one after that. */
 
@@ -111,6 +115,24 @@ describe('an agent that asked when its process died', () => {
       [asker(b.step), replier('b', b.step)],
     );
     expect(b.did).toEqual(['heard 1']);
+    expect(await heardIn(servers)).toEqual(['1: a']);
+  });
+
+  it('gets it also when the store needs longer to give it than the agent would wait', async () => {
+    const servers = deployment();
+    const [a, b] = [until('heard 1'), until()];
+    const options = { timeout: '1 second' } as const;
+    const first = await servers.start([asker(a.step, 1, options), replier('a', a.step)]);
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await waitUntil(() => expect(a.did).toContain('heard 1'));
+    await wait(SECOND);
+    first.kill();
+    const slow = connectionTo(servers.store, async (name, goOn) => {
+      if (name === 'readRun') await new Promise((resolve) => setTimeout(resolve, 3 * SECOND));
+      return goOn();
+    });
+    await startWith(slow, [asker(b.step, 1, options), replier('b', b.step)]);
+    await untilOver(servers, 'r');
     expect(await heardIn(servers)).toEqual(['1: a']);
   });
 
@@ -286,6 +308,82 @@ describe('an agent that asked when its process died', () => {
     expect(await soon(app.reply(to, Reply.make({ n: 1, by: 'user' })))).toBe(true);
     await untilOver(servers, 'r');
     expect(await heardIn(servers)).toEqual(['user']);
+  });
+});
+
+describe('an agent that got no answer in time', () => {
+  type Asks = { readonly what: 'agent' | 'tool'; readonly answer: typeof Reply | typeof Hint };
+  /** Asks, says what came of it, and is at work on something else when the answer comes. */
+  const impatient = (step: Step, { what, answer }: Asks) => {
+    const options = { timeout: '1 second' } as const;
+    const nobody = (error: Error): string => error.message;
+    const lookUp = Tool.of({ name: 'look-up', description: 'Asks' })
+      .input(S.Struct({ n: S.Number }))
+      .output(S.String)
+      .emits([Question])
+      .define(async ({ input: { n }, ask }) =>
+        ask(Question.make({ n }), answer, options).then(() => 'an answer', nobody),
+      );
+    return Agent.of('asker')
+      .listensTo([Go])
+      .emits([Question, Heard])
+      .tools([lookUp])
+      .logic(async ({ ask, emit, tools }) => {
+        const heard =
+          what === 'tool'
+            ? await tools.get(lookUp).execute({ n: 1 }, { toolCallId: 'call' })
+            : await ask(Question.make({ n: 1 }), answer, options).then(() => 'an answer', nobody);
+        emit(Heard.make({ what: heard }));
+        await step('heard');
+        emit(Heard.make({ what: `still ${heard}` }));
+      });
+  };
+  const slow = Agent.of('slow')
+    .listensTo([Question])
+    .emits([Reply, Hint])
+    .logic(async ({ emit }) => {
+      await wait(3 * SECOND);
+      emit(Reply.make({ n: 1, by: 'late' }));
+      emit(Hint.make({ n: 1 }));
+    });
+
+  it.each<Asks>([
+    { what: 'agent', answer: Reply },
+    { what: 'agent', answer: Hint },
+    { what: 'tool', answer: Reply },
+  ])('gets none after the crash either, although it has come by then ($what, $answer.name)', async (how) => {
+    const servers = deployment();
+    const [a, b] = [until('heard'), until()];
+    const first = await servers.start([impatient(a.step, how), slow]);
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await waitUntil(async () => expect(await servers.log()).toContain('reply'));
+    await wait(SECOND);
+    first.kill();
+    const next = await servers.start([impatient(b.step, how), slow]);
+    await untilOver(servers, 'r');
+    const nobody = 'No reply to "question" within 1 second';
+    expect(await heardIn(servers)).toEqual([nobody, `still ${nobody}`]);
+    expect((await servers.log()).filter((name) => name === 'question')).toHaveLength(1);
+    // At once: it does not wait for another second.
+    const events = await servers.events();
+    const recovered = events.find(({ name }) => name === 'm4trix:run.recovered')?.meta.ts ?? 0;
+    expect((events[events.length - 2]?.meta.ts ?? 0) - recovered).toBeLessThan(SECOND / 2);
+    expect(next.warn).not.toHaveBeenCalled();
+  });
+
+  it('waits again when nobody knows what it did after that', async () => {
+    const servers = deployment();
+    const how: Asks = { what: 'agent', answer: Reply };
+    const isNote: DieAt = ({ name, args }) =>
+      name === 'runs.note' && String(args[1]).includes('told') ? 'before' : undefined;
+    const first = await servers.start([impatient(until().step, how), slow], { dieAt: isNote });
+    await first.app.start(Go.make({}), { contextId, runId: 'r' });
+    await first.dead();
+    await servers.start([impatient(until().step, how), slow]);
+    await untilOver(servers, 'r');
+    const heard = await heardIn(servers);
+    expect(heard).toHaveLength(2);
+    expect(heard[1]).toBe(`still ${heard[0]}`);
   });
 });
 

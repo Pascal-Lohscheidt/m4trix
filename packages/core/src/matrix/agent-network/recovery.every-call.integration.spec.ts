@@ -25,10 +25,11 @@ const step = (id: string, what: 'emit' | 'once' | 'ask' | 'tool', isNamed = fals
 const plan = (id: string, end: Plan['end'], steps: PlanStep[], isParallel = false): Plan => ({
   ...{ id, end, steps, isParallel, usage: 1 },
 });
+const tell = (id: string, what: 'read' | 'late'): PlanStep => ({ id, do: what, pause: 0 });
 const begin = (id: string, what: 'run' | 'start' | 'detach', begun: Plan): PlanStep => ({
   ...{ id, do: what, pause: 0, plan: begun },
 });
-/** One that does one thing after the other, and one that does all at once. */
+/** One that does one thing after the other, one that does all at once, and one that is told things. */
 const plans = [
   plan('root', 'rest', [
     step('root.0', 'once'),
@@ -47,6 +48,12 @@ const plans = [
     ],
     true,
   ),
+  plan('root', 'rest', [
+    tell('root.0', 'read'),
+    step('root.1', 'once'),
+    tell('root.2', 'late'),
+    tell('root.3', 'read'),
+  ]),
 ];
 
 const isWork = (name: string): boolean => name !== 'runs.claim' && name !== 'runs.heartbeat';
@@ -57,6 +64,8 @@ describe('a tree of runs whose process dies at a call of the store', () => {
     ['step by step', 'comes back when another one is at work', 0],
     ['all at once', 'stays away', 1],
     ['all at once', 'comes back when another one is at work', 1],
+    ['with an inbox', 'stays away', 2],
+    ['with an inbox', 'comes back when another one is at work', 2],
   ])(
     'is the same at whichever call that was (%s, and it %s)',
     async (_, then, index) => {

@@ -31,6 +31,7 @@ import {
 import type { ChildRunOptions } from './run-options.js';
 import { beginWork, finishWork, type RunInTree } from './run-records.js';
 import type { CheckedRun, ClaimedRun } from './run-starter.js';
+import type { Told } from './told.js';
 
 /**
  * Runs begun in a run (`ctx.run`, `ctx.start`) and what links them to it: it ends them when it ends,
@@ -123,6 +124,8 @@ export type Beginner = {
   readonly tellDifference: (difference: Difference) => void;
   /** See `createDetachedKeys`; `undefined` where nobody would look for it. */
   readonly keyOf: (step: Step) => string | undefined;
+  /** See `Told`; `undefined` where nobody would tell it again. */
+  readonly told: Pick<Told, 'keep' | 'refused' | 'refusalOf'> | undefined;
   /** Told of every run that it begins. */
   readonly onBegun: (run: ClaimedRun) => void;
 };
@@ -141,11 +144,13 @@ export function childRunsOf(beginner: Beginner): {
     const cut = new AbortController();
     const checked = check(beginner, 'ctx.run', event, options, tool, cut.signal);
     const stored = begunBefore(beginner, checked, tool?.call, 'run');
+    const refusal = stored ? undefined : refusedBefore(beginner, checked, tool?.call);
     // An answer that is never stored may have come and gone: the work is done once more.
     const isLost = [options.until].flat().some(({ name }) => beginner.internals.isTransient(name));
     const work = Effect.gen(function* () {
       const how = { isAwaited: true, by: tool?.call };
       const link: LinkTo = (claimed) => childLinkOf(beginner, checked, how, claimed);
+      if (refusal) return yield* Effect.fail(refusal);
       const child =
         stored?.start && !isLost
           ? starter.rejoin(earlierRunOf(stored, stored.start), checked)
@@ -162,7 +167,13 @@ export function childRunsOf(beginner: Beginner): {
       return yield* answer;
     });
     const stopListening = within.onStop(() => cut.abort());
-    return openCalls.settle(Effect.ensuring(work, Effect.sync(stopListening)), within);
+    return openCalls.settle(
+      work.pipe(
+        noteRefusal(beginner, checked, tool?.call),
+        Effect.ensuring(Effect.sync(stopListening)),
+      ),
+      within,
+    );
   };
   if (place) placeCallsOf(run, place);
   return {
@@ -173,6 +184,7 @@ export function childRunsOf(beginner: Beginner): {
       const by = tool?.call;
       let checked = check(beginner, 'ctx.start', event, options, tool);
       const stored = begunBefore(beginner, checked, by, isDetached ? 'detached' : 'start');
+      const refusal = stored ? undefined : refusedBefore(beginner, checked, by);
       // It was in line for its conversation, and never began: now it is to be the run it was said to be.
       const said = stored && !stored.start ? stored.started.payload : undefined;
       if (said) checked = check(beginner, 'ctx.start', event, options, tool, undefined, said);
@@ -198,6 +210,7 @@ export function childRunsOf(beginner: Beginner): {
         return first.follow({ isDuplicate: false });
       };
       const work = Effect.gen(function* () {
+        if (refusal) return yield* Effect.fail(refusal);
         if (stored?.start) return yield* rejoin(earlierRunOf(stored, stored.start));
         const handle = yield* beginRun(
           beginner,
@@ -226,7 +239,7 @@ export function childRunsOf(beginner: Beginner): {
           internals.enqueue(parent.run, internals.tellRun(started, { toAgents: false }));
           return rejoin(earlier);
         });
-      });
+      }).pipe(noteRefusal(beginner, checked, by));
       // A detached one goes on whatever becomes of the agent, so that has to know.
       return openCalls.settle(work, invocation, () => isDetached && isBegun);
     },
@@ -263,6 +276,31 @@ function begunBefore(
   if (found?.isOther) tellDifference({ did: 'began a run with', name: event.name, isNew: false });
   return found?.it;
 }
+
+type Beginning = Parameters<Told['refusalOf']>[0];
+const beginningOf = (
+  { event, meta: { contextId } }: CheckedRun,
+  tool: TracedToolCall | undefined,
+): Beginning => ({
+  event: event.name,
+  ...(tool && { toolCallId: tool.toolCallId }),
+  contextId,
+});
+
+/** Why the run did not begin when the invocation came to it before its process was gone. */
+const refusedBefore = (
+  { told }: Beginner,
+  checked: CheckedRun,
+  tool: TracedToolCall | undefined,
+): Error | undefined => told?.refusalOf(beginningOf(checked, tool));
+
+/** Has it be known that a run did not begin, if `begin` fails with that. */
+const noteRefusal =
+  ({ told }: Beginner, checked: CheckedRun, tool: TracedToolCall | undefined) =>
+  <A>(begin: Effect.Effect<A, unknown>): Effect.Effect<A, unknown> =>
+    Effect.tapError(begin, (error) =>
+      Effect.sync(() => told?.refused(beginningOf(checked, tool), error)),
+    );
 
 const earlierRunOf = (
   { started: { payload } }: EarlierChild,
@@ -433,6 +471,7 @@ function beginRun<A>(
         }),
       ).pipe(Effect.ensuring(Effect.sync(link.introduced)));
     });
+    beginner.told?.keep();
     return internals.enqueue(parent.run, Effect.asVoid(begin))
       ? Deferred.await(begun)
       : Effect.fail(abortedBy(parent));

@@ -32,8 +32,9 @@ This is what an agent's logic gets when it runs again:
 | In the logic | The second time |
 | --- | --- |
 | `emit(event)` | Nothing is published when the same event is stored already |
-| `ask(…)` | The answer that is stored. Without one, it waits for it |
-| `run(…)`, `start(…)` | The run that it had begun: its result, or it goes on as well |
+| `ask(…)` | The answer that is stored. Without one, it waits for it. When the `timeout` was over the first time, it rejects at once |
+| `run(…)`, `start(…)` | The run that it had begun: its result, or it goes on as well. When the conversation was busy the first time, it rejects again |
+| `inbox.take()`, `inbox.has()` | The same as the first time, then what came since |
 | `once(key, fn)` | The stored result |
 | A tool that it calls | The same as here: its events and its `once` are found again |
 | `attempt` | 2, or more. It is 1 without a crash |
