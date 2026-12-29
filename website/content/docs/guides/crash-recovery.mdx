@@ -70,10 +70,11 @@ Each call of the tool has its own steps. When a tool with [`.retry()`](patterns.
 
 ### Pass on a key
 
-Two gaps are left, and `once` cannot close them:
+Three gaps are left, and `once` cannot close them:
 
 - **The server dies after the payment, and before the result is stored.** Then the function runs again.
 - **The server stands still while the function runs,** for longer than its `lease`, such as a computer that goes to sleep. Another server takes the run and pays. Then the first one wakes up and pays, too. When it stood still before the function began, nothing happens: `once` asks the store first whether the run is still its own.
+- **You stop the server, and the function needs more than 5 seconds from then on.** The run [moves to another server](deployment.md#what-happens-to-a-run-that-moves), which takes the step as well.
 
 Nothing on your side can know that the payment was made. The other side can: many services take a key with a request, and do nothing when they know it already. There are two keys that you can give them:
 

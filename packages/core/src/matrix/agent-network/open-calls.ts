@@ -35,6 +35,11 @@ export function createOpenCalls(
 ): OpenCalls {
   const telling = new Set<Promise<void>>();
   const hasEnded = (): boolean => run.outcome !== undefined || signal.aborted;
+  /** A run that goes on elsewhere is not over, and nobody has cancelled it. */
+  const whyEnded = (): unknown =>
+    run.isHandedOver && signal.aborted
+      ? signal.reason
+      : new AgentAbortedError(run.outcome?.status ?? 'cancelled');
   return {
     settle: (work, scope, by, isDone = () => false) =>
       new Promise((resolve, reject) => {
@@ -51,11 +56,7 @@ export function createOpenCalls(
               // The logic does not wait for a tool that comes to its end here.
               if (!scope.isOver() || calls.isEnding(by?.toolCallId)) {
                 calls.cut(by?.toolCallId);
-                reject(
-                  hasEnded()
-                    ? new AgentAbortedError(run.outcome?.status ?? 'cancelled')
-                    : scope.reason(),
-                );
+                reject(hasEnded() ? whyEnded() : scope.reason());
               }
               telling.delete(told);
               done();

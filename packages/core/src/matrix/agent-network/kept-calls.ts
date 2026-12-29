@@ -9,9 +9,9 @@ import type { RunRecord } from './run-records.js';
  * a loop agent does. When the run is handed over, such a call may come to its end here. Nothing is
  * said in the run any more then, so its result is noted, and the next process says it.
  *
- * That holds only when the tool got all that it wanted. After the hand-over its `ask`, `run` and
- * `start` reject, and what it emits is dropped. A tool may take that for an answer ("could not reach
- * the shop"), which is not what would have come of it.
+ * That holds only when the tool got all that it wanted. After the hand-over its `ask`, `run`, `start`
+ * and any step of `once` that it has not begun reject, and what it emits is dropped. A tool may take
+ * that for an answer ("could not reach the shop"), which is not what would have come of it.
  */
 export type KeptCalls = {
   readonly keep: InvocationLink['keepCall'];

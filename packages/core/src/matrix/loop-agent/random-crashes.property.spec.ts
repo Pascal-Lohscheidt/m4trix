@@ -81,6 +81,8 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
   const asked = new Map<string, string>();
   /** How often each tool began to work on a call, by the number in that. */
   const ran = new Map<string, number>();
+  /** How often each step of `ctx.once` was taken to its end, by the call and its name. */
+  const steps = new Map<string, number>();
   const allowed = new Set<number>();
   let isHealthy = false;
   /** How often a server came to its end. */
@@ -109,6 +111,18 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
     .needsApproval()
     .rerun(true)
     .define(({ input }) => works('wire')(input));
+  /** Its steps take longer together than a tool has when its server is stopped. */
+  const order = toolOf('order').define(async ({ input, toolCallId, once }) => {
+    for (const step of ['charge', 'ship', 'mail']) {
+      await after((input.nr % 5) * 300);
+      await once(step, async () => {
+        await after(1_500);
+        const taken = `${toolCallId} ${step}`;
+        steps.set(taken, (steps.get(taken) ?? 0) + 1);
+      });
+    }
+    return `order ${input.nr}: done`;
+  });
 
   /** A model that says the same whenever it is asked the same. */
   const modelWith = (callsOf: (nr: number) => ReadonlyArray<ScriptedToolCall>, most: number) => {
@@ -164,6 +178,7 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
           ...plainCalls(nr),
           { toolName: 'ask', input: { nr } },
           { toolName: 'wire', input: { nr } },
+          { toolName: 'order', input: { nr } },
           { toolName: 'call_tool', input: { name: 'hidden', input: { nr } } },
           { toolName: 'run_code', input: { code: '…' } },
           { toolName: 'help', input: { task: `Task ${nr}` } },
@@ -176,6 +191,7 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
         pay,
         ask,
         wire,
+        order,
         code,
         toolSearch({
           tools: [
@@ -269,7 +285,7 @@ async function randomChat(seed: number, { hasListener, stops: share = 0 }: Optio
   await chat.quiet();
   const page = await chat.page();
   const { segments } = await chat.conversation();
-  return { chat, page, segments, asked, ran, allowed, texts, sent, ends, models };
+  return { chat, page, segments, asked, ran, steps, allowed, texts, sent, ends, models };
 }
 
 type Played = Awaited<ReturnType<typeof randomChat>>;
@@ -277,7 +293,7 @@ type TaskEntry = Extract<ConversationEntry, { kind: 'task' }>;
 
 /** Throws unless the chat is one that could have come about without a crash. Returns its counts. */
 async function check(played: Played, seed: number) {
-  const { chat, page, segments, asked, ran, allowed, texts, sent, ends, models } = played;
+  const { chat, page, segments, asked, ran, steps, allowed, texts, sent, ends, models } = played;
   const at = `seed ${seed}`;
   const refused = models.flatMap((model) => [...model.refused]);
   expect(refused, at).toEqual([]);
@@ -368,6 +384,8 @@ async function check(played: Played, seed: number) {
     steered: segments.filter((_, index) => isSteered(index)).length,
     approved: allowed.size,
     stopped: cancelled.size,
+    steps: steps.size,
+    stepsAgain: [...steps.values()].reduce((sum, times) => sum + times - 1, 0),
   };
 }
 
@@ -392,7 +410,8 @@ test.each<[string, Options]>([
     for (const what of Object.keys(counts[0] ?? {}) as Array<keyof (typeof counts)[number]>) {
       const total = counts.reduce((sum, count) => sum + count[what], 0);
       // A server that is stopped knows what its tools have done, and tells the next one.
-      if (what === 'unknown' && options.stops === 1) expect(total).toBe(0);
+      const isKnown = what === 'unknown' || what === 'stepsAgain';
+      if (isKnown && options.stops === 1) expect(total, what).toBe(0);
       else expect(total, what).toBeGreaterThan(10);
     }
   },

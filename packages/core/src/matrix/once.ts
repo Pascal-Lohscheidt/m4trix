@@ -41,6 +41,8 @@ export type OnceControls = {
  * - When `fn` throws, this rejects with that error and stores nothing. The key is free again.
  * - A process that was silent for longer than its `lease` may have lost the run. Then `fn` does not run
  *   before the store has answered that the run is still this one's. If it is not, this rejects.
+ * - When the app stops and the run moves to another process, `fn` has 5 seconds to finish if it has
+ *   begun by then. If it has not, this rejects, and the step is taken there.
  * - When you rename a key, runs that are under way take the step again. The same goes for the events
  *   and the agent names around it.
  * - What `fn` reports with `reportUsage` is not counted again after a crash. Return the usage, and

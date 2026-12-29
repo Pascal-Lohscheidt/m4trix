@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent.js';
+import { Tool } from '../tool.js';
 import {
   atWork,
   Draft,
@@ -13,7 +14,7 @@ import {
   wholeLog,
 } from './handover.spec-helper.js';
 import { contextId, createDoor, soon, useFakeProcesses } from './processes.spec-helper.js';
-import { deployment, SECOND, wait } from './recovery.spec-helper.js';
+import { type Deployment, deployment, SECOND, wait } from './recovery.spec-helper.js';
 import { onEachWrite } from './stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
 
@@ -197,5 +198,60 @@ describe('what an agent has begun with ctx.once', () => {
     // Whoever does it hears of its `idempotencyKey` for that.
     expect(paid).toEqual([]);
     expect(await servers.log()).toEqual(wholeLog);
+  });
+
+  /** Tries a step whenever it is told to, itself and in a tool, and says what came of that. */
+  const trying = async (servers: Deployment) => {
+    const [atWork, goOn] = [createDoor(), createDoor()];
+    const taken: string[] = [];
+    const errors: unknown[] = [];
+    const reasons: unknown[] = [];
+    const tell = (error: unknown): void => void errors.push(error);
+    const pay = Tool.of({ name: 'pay', description: 'Pays' }).define(({ once }) =>
+      once('pay', () => void taken.push('tool')),
+    );
+    const payer = Agent.of('payer')
+      .listensTo([Go])
+      .tools([pay])
+      .logic(async ({ once, signal, tools }) => {
+        signal.addEventListener('abort', () => reasons.push(signal.reason));
+        atWork.open();
+        await goOn.opened;
+        await once('pay', () => void taken.push('agent')).catch(tell);
+        await tools.get(pay).execute().catch(tell);
+      });
+    const { app, error } = await servers.start([payer]);
+    await app.start(Go.make({}), { contextId, runId: 'r' });
+    await soon(atWork.opened);
+    return { app, error, taken, errors, reasons, goOn };
+  };
+
+  it('is all that it does: no step begins after the stop, in the agent or in a tool', async () => {
+    const { app, error, taken, errors, reasons, goOn } = await trying(deployment());
+    const stopped = app.stop();
+    await wait(SECOND);
+    goOn.open();
+    await soon(stopped);
+    await wait(10 * SECOND);
+    expect(taken).toEqual([]);
+    // It is not over, and nobody has cancelled it.
+    expect(reasons).toEqual([
+      expect.objectContaining({ name: 'NetworkStoppedError', goesOnElsewhere: true }),
+    ]);
+    expect(errors[0]).toBe(reasons[0]);
+    expect(errors[1]).toBe(reasons[0]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('is not hurried while the app drains: new steps begin as always', async () => {
+    const servers = deployment();
+    const { app, taken, errors, goOn } = await trying(servers);
+    const stopped = app.stop({ drain: '10 seconds' });
+    await wait(5 * SECOND);
+    goOn.open();
+    await soon(stopped);
+    expect(taken).toEqual(['agent', 'tool']);
+    expect(errors).toEqual([]);
+    expect(await servers.log()).toEqual(['go', 'run.completed']);
   });
 });

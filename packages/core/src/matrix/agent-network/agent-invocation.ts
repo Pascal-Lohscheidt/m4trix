@@ -331,8 +331,8 @@ export function handleEntry(
   const nameOf = createNames();
   const callIdOf = (toolName: string, input: unknown): string =>
     nameOf(`${meta.eventId}:${agentId}:${toolName}`, input);
-  /** The steps of `ctx.once`. `tooLate`: what a call comes to when the run is over. */
-  const onceOf = (tooLate: () => Promise<never>): Once => {
+  /** The steps of `ctx.once`. `tooLate`: what one comes to, in a tool or not, when the run is over. */
+  const onceOf = (tooLate: (by?: Pick<TracedToolCall, 'toolCallId'>) => Promise<never>): Once => {
     const steps = createOnce({
       runId: meta.runId,
       agentId,
@@ -340,7 +340,8 @@ export function handleEntry(
       find: (id) => resumed?.work.notes.once.get(id),
       mayBegin: async (toolCallId) => {
         await told?.keep();
-        if (!(await isSureOf(run, () => calls.isEnding(toolCallId)))) await tooLate();
+        const by = toolCallId === undefined ? undefined : { toolCallId };
+        if (!(await isSureOf(run))) await tooLate(by);
       },
       keep: async (id, note) => {
         // What an agent does after its run was cancelled, to leave all in order, is of no use later.
@@ -357,7 +358,7 @@ export function handleEntry(
         const isTooLate = (): boolean => run.isHandedOver && !calls.isEnding(call.tool?.toolCallId);
         return (key, fn) => {
           const isOver = run.outcome && !run.isHandedOver && !takesLastWords(run);
-          if (isOver || isTooLate()) return tooLate();
+          if (isOver || isTooLate()) return tooLate(call.tool);
           const step = untilNoted(run, once(key, fn));
           return handled(step.then((result) => (isTooLate() ? tooLate() : result)));
         };
@@ -466,7 +467,7 @@ export function handleEntry(
     ): Promise<void> => {
       const link = {
         callIdOf,
-        once: onceOf(() => openCalls.settle(Effect.never, invocation)),
+        once: onceOf((by) => openCalls.settle(Effect.never, invocation, by)),
         stored: awaitOwnEmits,
         keepCall: calls.keep,
         keptCall: calls.keptOf,

@@ -11,7 +11,6 @@ import { AgentNetworkEvent } from '../agent-network/agent-network-event.js';
 import { timeOf, untilAborted } from '../agent-network/handover.spec-helper.js';
 import { createDoor, soon, useFakeProcesses } from '../agent-network/processes.spec-helper.js';
 import { deployment, SECOND } from '../agent-network/recovery.spec-helper.js';
-import { connectionTo } from '../agent-network/stores/connection.spec-helper.js';
 import { onEachWrite } from '../agent-network/stores/each-write.spec-helper.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
 import { toolCallsOf } from '../chat/conversation.js';
@@ -143,10 +142,14 @@ async function chatWith(
 }
 
 /** The same, whose app stops while all calls are at work, and has the process `new` go on. */
-async function deployed(works: readonly Work[], options?: Options) {
+async function deployed(
+  works: readonly Work[],
+  options?: Options,
+  workOfNew?: (nr: number) => Work,
+) {
   const { begun, start, old, outputs } = await chatWith(works, options);
   await soon(until(() => expect(begun).toHaveLength(works.length)));
-  const next = await start('new');
+  const next = await start('new', workOfNew);
   const took = await timeOf(() => old.app.stop());
   const played = { took, begun, outputs: await outputs() };
   for (const { error } of [old, next]) expect(error).not.toHaveBeenCalled();
@@ -168,17 +171,26 @@ describe.each(Object.keys(kinds) as Kind[])('a call of a tool, %s, that is at wo
     expect(played.took).toBeLessThan(4 * SECOND);
   });
 
-  test('may take its steps meanwhile, also new ones', async () => {
-    const work: Work = async ({ once }) => {
-      const paid = await once('pay', async () => {
-        await seconds(2);
-        return 'paid';
-      });
-      return `${paid} and ${await once('mail', async () => 'mailed')}`;
-    };
-    const played = await deployed([work], { kind });
-    expect(played.begun).toEqual(['0 by old']);
-    expect(played.outputs).toEqual(['paid and mailed']);
+  test('finishes the step that it has begun, and begins no other', async () => {
+    const taken: string[] = [];
+    const steps =
+      (by: string): Work =>
+      async ({ once }) => {
+        const step = (name: string, count: number): Promise<string> =>
+          once(name, async () => {
+            await seconds(count);
+            taken.push(`${name} by ${by}`);
+            return name;
+          });
+        return `${await step('paid', 2)} and ${await step('mailed', 0)}`;
+      };
+    const played = await deployed([steps('old')], { kind }, () => steps('new'));
+    // As after a crash: when it may not run again, nobody knows how far it came.
+    const [mailed, output] =
+      kind === 'usual' ? [['mailed by new'], 'paid and mailed'] : [[], UNKNOWN];
+    expect(taken).toEqual(['paid by old', ...mailed]);
+    expect(played.outputs).toEqual([output]);
+    expect(played.took).toBeLessThan(3 * SECOND);
   });
 
   test('is waited for no longer than it takes to go on without it', async () => {
@@ -206,50 +218,41 @@ describe.each(Object.keys(kinds) as Kind[])('a call of a tool, %s, that is at wo
   });
 });
 
-describe('the steps that a tool takes after the stop', () => {
-  /** One each second. */
-  const fourSteps =
-    (paid: (n: number) => void): Work =>
+describe('a step of a tool', () => {
+  /** Takes one second, `after` some others. */
+  const pay =
+    (paid: string[], by: string, after: number): Work =>
     async ({ once }) => {
-      for (let n = 1; n <= 4; n++) {
+      await seconds(after);
+      await once('pay', async () => {
         await seconds(1);
-        await once(`pay ${n}`, async () => paid(n));
-      }
-      return 'done by old';
+        paid.push(by);
+      });
+      return `done by ${by}`;
     };
 
-  test('are taken as long as the process says that it is there, however short its lease', async () => {
-    const paid: number[] = [];
-    const played = await deployed([fourSteps((n) => paid.push(n))], { lease: SECOND });
-    expect(paid).toEqual([1, 2, 3, 4]);
-    expect(played.begun).toEqual(['0 by old']);
-    expect(played.outputs).toEqual(['done by old']);
+  test.each([
+    1, 2.5, 3.9, 4.3, 4.6, 4.9, 5.5,
+  ])('is taken once when it comes %s seconds after the stop', async (after) => {
+    const paid: string[] = [];
+    const played = await deployed([pay(paid, 'old', after)], {}, () => pay(paid, 'new', 0));
+    await soon(seconds(10));
+    expect(paid).toEqual(['new']);
+    expect(played.outputs).toEqual(['done by new']);
   });
 
-  test('are not, once the store has not heard of the process for longer than that', async () => {
-    let isCut = false;
-    const store = createInMemoryNetworkStore({ durable: true });
-    const cut = connectionTo(store, (name, goOn) =>
-      isCut && name === 'runs.heartbeat' ? new Promise(() => {}) : goOn(),
-    );
-    const paid: number[] = [];
-    const options = { lease: 2 * SECOND };
-    const { begun, start, old, outputs } = await chatWith(
-      [fourSteps((n) => paid.push(n))],
-      options,
-      deployment(cut),
-    );
-    await soon(until(() => expect(begun).toHaveLength(1)));
-    isCut = true;
-    expect(await timeOf(() => old.app.stop())).toBeLessThan(6 * SECOND);
-    const last = paid.at(-1) as number;
-    // Another process may have it from then on.
-    expect(last).toBeLessThan(4);
-    isCut = false;
-    await start('new', () => fourSteps((n) => paid.push(n)));
-    expect(await outputs()).toEqual(['done by old']);
-    expect(paid).toEqual([1, 2, 3, 4]);
-    expect(begun).toEqual(['0 by old', '0 by new']);
+  test('that has begun is finished before others have the run, however short the lease', async () => {
+    const paid: string[] = [];
+    const work: Work = async ({ once }) => {
+      await once('pay', async () => {
+        await seconds(4);
+        paid.push('old');
+      });
+      return 'done by old';
+    };
+    const played = await deployed([work], { lease: SECOND }, () => pay(paid, 'new', 0));
+    expect(paid).toEqual(['old']);
+    expect(played.outputs).toEqual(['done by old']);
   });
 });
 
@@ -283,6 +286,13 @@ test.each<[string, Work]>([
     async ({ start, signal }) => {
       await untilAborted({ signal }).catch(() => {});
       return unless(start(note, { contextId: 'other' }));
+    },
+  ],
+  [
+    'a step that it wants to take only then',
+    async ({ once, signal }) => {
+      await untilAborted({ signal }).catch(() => {});
+      return unless(once('pay', async () => 'paid'));
     },
   ],
   [
