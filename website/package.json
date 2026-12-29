@@ -9,6 +9,7 @@
     "lint": "next lint",
     "record:agents": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-agent-run.mts",
     "docs:snippets": "tsc -p content/snippets/tsconfig.json",
+    "docs:test": "vitest run --config content/snippets/vitest.config.mts",
     "docs:record": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-docs-runs.mts",
     "docs:record:check": "tsx --tsconfig content/snippets/tsconfig.json scripts/record-docs-runs.mts --check"
   },

@@ -1,0 +1,109 @@
+---
+title: "Test How an Agent Behaves, Without Tokens"
+description: "Simulate tool loops, provider errors, approvals, budgets, long chats, sub-agents and a stop in a test, with a scripted model and your own fakes. For Vitest and Jest."
+sidebarTitle: "Testing: Agents with a Model"
+---
+
+In a test, a scripted model says what you tell it to. The rest is real: the loop, the tools, retries, approvals, limits and sub-agents. So you see in milliseconds what your agent does when a tool fails, the provider is down or the user presses "Stop".
+
+This is about the behaviour of your app, not about how good the answers are: for that there are [evals](../evals/overview.md). For agents without a model, start with [Testing](testing.md).
+
+## The agent under test
+
+A support agent that looks up orders, pays them back when someone says yes, and gives research to a smaller model. Its models and its shop are [layers](../api-reference/agent.md#dependency-layers), so that a test can pass others:
+
+<Snippet file="guides/testing-agents/support.ts" region="code" title="support.ts" />
+
+Your server passes the real ones: `Models.make({ main: claude, small: haiku })`.
+
+## Set up a test
+
+One function starts the app with a script for each model, and with a shop that only takes notes:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="setup" title="support.test.ts" twoslash={false} />
+
+- **`scriptedModel`** answers each call with the next turn, a text or [an object](models.md#test-without-a-model). When there is none left, the run fails and the error says so.
+- **`requests`** has all that a model was sent. Look there for what it knew.
+- **Every test has an app of its own,** with its own layers and its own store, so tests do not get in each other's way.
+- **The `contextId`** makes several messages one chat.
+
+The example is for Vitest. In [Jest](testing.md#with-jest) only the import changes, and `vi.fn` is `jest.fn`.
+
+## A tool loop
+
+The first turn calls a tool, the second one answers:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="tool-loop" title="support.test.ts" twoslash={false} />
+
+A tool that fails does not end the run. The model is told, and goes on:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="tool-error" title="support.test.ts" twoslash={false} />
+
+## A provider that fails
+
+A turn with an `error` breaks off there. With a `status` such as 429 or 529, the agent asks again:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="overloaded" title="support.test.ts" twoslash={false} />
+
+Without the `retry-after`, the test waits up to a second, as your app would.
+
+## An approval
+
+The run ends with the question, and the decision starts a new one:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="approval" title="support.test.ts" twoslash={false} />
+
+- **For a no,** send `approved: false` and expect that `payBack` was never called.
+- **For a restart in between,** stop the app before the decision, and start another one with the same `store`.
+
+## A model that does not stop
+
+A script can also be a function: it gets each request and returns the turn. This one calls the tool for as long as it may:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="circles" title="support.test.ts" twoslash={false} />
+
+For a budget, say in `usage` what a turn has cost:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="budget" title="support.test.ts" twoslash={false} />
+
+## A long chat
+
+The agent goes by the tokens that the provider counted. So a chat gets long when a turn says so, and the small model has to [sum it up](loop-agent.md#long-chats):
+
+<Snippet file="guides/testing-agents/support-test.mts" region="summary" title="support.test.ts" twoslash={false} />
+
+## A sub-agent
+
+It has a model of its own, so it gets a script of its own:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="sub-agent" title="support.test.ts" twoslash={false} />
+
+## A team of agents
+
+Here an editor hands out the parts of a report to a [pool of writers](sub-agents.md#a-pool-and-a-join):
+
+<Snippet file="guides/testing-agents/report.ts" region="code" title="report.ts" />
+
+The writers work at the same time, so nobody knows who asks the model first. A function that looks at the request answers each of them:
+
+<Snippet file="guides/testing-agents/report-test.mts" region="team" title="report.test.ts" twoslash={false} />
+
+## A stop
+
+`waitFor` keeps the model in the middle of its answer, so there is time to stop it:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="stop" title="support.test.ts" twoslash={false} />
+
+## The layers
+
+A layer is any value: an object with two functions, a mock, or an instance of a class. Agents and tools get the very one you pass.
+
+- **One is missing:** `start` does not compile, and rejects.
+- **Two with the same name:** setup throws, so each test that imports the network fails. Define a layer in one file, and import it from there.
+- **One with a [`close`](../api-reference/agent.md#close-a-layer)** is closed by `app.stop()`:
+
+<Snippet file="guides/testing-agents/support-test.mts" region="close" title="support.test.ts" twoslash={false} />
+
+## A crash
+
+Two apps with one `store` are two servers, also in a test: [Test a crash and a deploy](testing.md#test-a-crash-and-a-deploy).

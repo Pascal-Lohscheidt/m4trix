@@ -33,7 +33,7 @@ pnpm exec biome format --write <files>
 
 - **Behaviour needs a test,** next to the code, as `*.spec.ts`.
 - **The public API is recorded** in `packages/core/api`. When you change it on purpose, build core and run `pnpm --filter @m4trix/core api:update`.
-- **Code in the docs** is in `website/content/snippets`, and `pnpm --filter website docs:snippets` checks its types.
+- **Code in the docs** is in `website/content/snippets`, and `pnpm --filter website docs:snippets` checks its types. `docs:test` runs the tests in it.
 
 ## Commits
 

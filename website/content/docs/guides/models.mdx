@@ -123,6 +123,8 @@ A turn is a text, or an object with these fields:
 
 To give a [typed answer](loop-agent.md#typed-answers) of a loop agent, call the tool `m4trix_answer`: `{ toolCalls: [{ toolName: 'm4trix_answer', input: { … } }] }`.
 
+For a whole agent with its tools, see [Test how an agent behaves](testing-agents.md).
+
 For a demo, give it a function instead. It gets each request and returns the turn: `scriptedModel(({ messages }) => …)`.
 
 ## Other SDKs

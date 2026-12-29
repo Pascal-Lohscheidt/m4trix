@@ -60,6 +60,7 @@ export const DOCS_TABS: DocsTab[] = [
           'guides/error-handling-observability',
           'guides/observability',
           'guides/testing',
+          'guides/testing-agents',
           'guides/postgres-store',
           'guides/production',
           'guides/deployment',

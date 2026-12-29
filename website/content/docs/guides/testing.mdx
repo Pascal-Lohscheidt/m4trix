@@ -6,6 +6,8 @@ sidebarTitle: "Testing"
 
 An agent is a function of its input, and a network runs in your test process in milliseconds. So test both as they are; there is nothing to mock but your own services and the model.
 
+For tool loops, approvals, budgets and sub-agents, see [Test how an agent behaves](testing-agents.md): it plays them through with a scripted model.
+
 The examples use [Vitest](https://vitest.dev). [Jest](#with-jest) needs a setting.
 
 ## The code under test
@@ -79,7 +81,7 @@ This is also how to replay something that went wrong in production: read the eve
 
 ## An agent with a model
 
-`scriptedModel` from `@m4trix/core/testing` answers with the turns you give it and keeps the requests it got. See [Test without a model](models.md#test-without-a-model). It works for a [loop agent](loop-agent.md) as well: pass it as the `model`.
+`scriptedModel` from `@m4trix/core/testing` answers with the turns you give it and keeps the requests it got. [Test how an agent behaves](testing-agents.md) has a test for each thing that can happen to a [loop agent](loop-agent.md) or a team. For a model in an agent of your own, see [Test without a model](models.md#test-without-a-model).
 
 To judge the answers of a real model, use [evals](../evals/overview.md).
 
@@ -112,5 +114,6 @@ export default {
 };
 ```
 
-- **`jest` is no global then:** `import { jest } from '@jest/globals'`.
+- **`jest` is no global then:** `import { expect, jest, test } from '@jest/globals'`.
+- **For the examples in these guides,** that is the import, and `vi.fn` is `jest.fn`. Its types want the parameters of a function you check with `toHaveBeenCalledWith`: `jest.fn(async (id: string) => …)`.
 - **If your tests are CommonJS,** you need Jest 30 and Node 24.9 or newer, also with the flag. Otherwise Jest says `Must use import to load ES Module`.
