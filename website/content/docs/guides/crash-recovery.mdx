@@ -25,7 +25,7 @@ There is nothing to turn on. All options are in the [reference](../api-reference
 1. **The others notice it.** A server says every 2 seconds that it is there. After 30 seconds of silence it counts as gone. Change this time with [`lease`](../api-reference/agent-network.md#setup-options).
 2. **One of them takes the run,** with all runs that its agents had begun. It stores `m4trix:run.recovered`, so you see it in the history.
 3. **Agents that had finished with an event do not get it again.** All others do, in the same order as before.
-4. **The run goes on** and ends once, like any other. Its limits go on too: what it has used counts. Only the time starts again, for `maxDuration` and for the `timeout` of an `ask`.
+4. **The run goes on** and ends once, like any other. Its limits go on too: what it has used counts, except for what an agent used that was still at work. Only the time starts again, for `maxDuration` and for the `timeout` of an `ask`.
 
 This is what an agent's logic gets when it runs again:
 
