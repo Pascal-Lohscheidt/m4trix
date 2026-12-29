@@ -73,6 +73,12 @@ export type AgentContext<
   start: StartFn<TEmitEvent>;
   /** The dependency layers declared with `.dependsOn(...)`, by name. */
   layers: LayersFromDeps<TDeps>;
+  /**
+   * The agent's `.tools(...)`, ready to use: they have its layers, `signal`, principal and trace.
+   * `tools.get(searchDocs).execute(input)` calls one yourself, `tools.toTools()` gives all of them
+   * for the calls of a model, and `tools.with(more)` adds others for this invocation. Describe them
+   * to a model with `toJsonSchemas()`, `toOpenAI()`, `toAnthropic()` or `toAiSdk(...)`.
+   */
   tools: AgentToolCollection<TTools, TDeps, TEmitEvent>;
   /**
    * Durable event history of the run and its context, read on demand (see `EventHistory`):
@@ -104,10 +110,11 @@ export type AgentContext<
   attempt: number;
   /** Takes a step that must not be taken twice, such as a payment, and stores its result (see `OnceFn`). */
   once: OnceFn;
+  /** The trace of this invocation: open a span of your own in it, around a model call for example. */
   tracing: RunTraceScope;
 } & AgentRunControls;
 
-/** @internal An agent's `.logic(...)`: what it returns is not looked at, so it may return nothing. */
+/** An agent's `.logic(...)`: what it returns is not looked at, so it may return nothing. */
 export type AgentLogic<
   TParams,
   TTriggerEvent,
@@ -154,7 +161,7 @@ export type AgentRunControls = {
   reportUsage: (usage: UsageReport) => void;
 };
 
-/** @internal What `.produce()` makes an agent of. */
+/** What `.produce()` makes an agent of. */
 export type AgentDefinition<
   TParams,
   TTriggerEvent,
@@ -178,47 +185,85 @@ export type AgentDefinition<
   readonly folds: ReadonlyArray<AnyContextFold>;
 };
 
-/** What `.invoke(…)` takes in place of a network; what is left out is empty or does nothing. */
+/**
+ * What `.invoke(…)` takes in place of a network: the event, and stand-ins for what the logic uses.
+ * Give an agent what its logic reads, and leave out the rest.
+ */
 export type AgentInvokeOptions<
   TTriggerEvent,
   TEmitEvent,
   TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
 > = {
-  /** The event to handle: `Question.makeBound({}, { text })`. */
+  /**
+   * The event to handle: `Question.makeBound({}, { text })`. Needed when the logic reads
+   * `triggerEvent`: without one, that throws. Only logic that never does can go without.
+   */
   triggerEvent?: TTriggerEvent;
-  /** Gets each event the agent emits, once it is checked. */
+  /** Gets each event the agent emits, once it is checked. Without it, they go nowhere. */
   emit?: (event: TEmitEvent) => void;
-  /** Answers `ask` with the payload of the reply (for a list of replies: with the event). */
+  /**
+   * Answers `ask` with the payload of the reply (for a list of replies: with the event). Without it,
+   * `ask` rejects.
+   */
   ask?: AskHandler<TEmitEvent>;
+  /**
+   * Answers `run` with the payload of the event it waits for (for a list of them: with the event).
+   * Without it, `run` rejects.
+   */
   run?: RunHandler<TEmitEvent>;
+  /** Stands in for `start`: resolves with the handle that the logic uses. Without it, `start` rejects. */
   start?: StartHandler<TEmitEvent>;
+  /** What the logic gets as `layers`: `{ Db: Db.make(fakeDb) }`. Without it, there are none. */
   layers?: LayersFromDeps<TDeps>;
+  /** What the logic reads as `history`, and as `folds`. Empty without it. */
   history?: EventHistory;
   /**
-   * Reads `ctx.folds`; a network passes one backed by its fold cache. Without it, every read
-   * folds `history` from scratch.
-   */
-  foldReader?: FoldReader;
-  /**
-   * The events that wait for the agent. It takes them out of the list, to which you may add some
-   * while it is at work. A network passes an inbox.
+   * The events that wait for the agent (`ctx.inbox`). It takes them out of the list, to which you may
+   * add some while it is at work. Without it, nothing waits.
    */
   inbox?: TTriggerEvent[] | AgentInbox<TTriggerEvent>;
-  /**
-   * Whether an agent that a tool of `tools.with(…)` brings is there; a network passes one. Without
-   * it, every such tool is taken.
-   */
-  hasAgent?: (agent: AnyAgent) => boolean;
+  /** Who the run acts for (`ctx.principal`). Without it, nobody: the run is anonymous. */
   principal?: Principal;
   /** The `ctx.attempt` that the logic gets. Default 1. */
   attempt?: number;
+  /** Gets the spans that the logic and its tools open. Without it, they are dropped. */
   tracing?: RunTraceScope;
-  /** Aborts the invocation. Standalone calls without one get a signal that never aborts. */
+  /** Aborts the invocation. Without one, the logic gets a signal that never aborts. */
   signal?: AbortSignal;
+  /** Called when the logic calls `complete()`. Without it, that does nothing. */
   complete?: () => void;
+  /** Called when the logic calls `fail(error)`. Without it, `invoke` rejects with the error. */
   fail?: (error: unknown) => void;
+  /** Gets what the logic and its tools report with `reportUsage()`. Without it, that is dropped. */
   reportUsage?: UsageReporter;
 };
+
+/** What a network passes besides: nobody else can make these. */
+export type RuntimeInvokeOptions<
+  TTriggerEvent,
+  TEmitEvent,
+  TDeps extends DependencyLayerDef<string, unknown, S.Constraint>,
+> = AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps> & {
+  /** Reads `ctx.folds` with the fold cache. Without it, every read folds `history` from scratch. */
+  foldReader?: FoldReader;
+  /**
+   * Whether an agent that a tool of `tools.with(…)` brings is there. Without it, every such tool is
+   * taken.
+   */
+  hasAgent?: (agent: AnyAgent) => boolean;
+};
+
+/** Reading the event that `invoke` did not get throws. A copy of the context leaves it out. */
+const tellOfMissingEvent = (context: object, agentId: string) =>
+  Object.defineProperty(context, 'triggerEvent', {
+    enumerable: false,
+    get() {
+      throw new Error(
+        `Agent "${agentId}" was invoked without a triggerEvent, which its logic reads: ` +
+          'pass one, such as invoke({ triggerEvent: MyEvent.makeBound({}, payload) })',
+      );
+    },
+  });
 
 /** An agent ready to register: `Agent.of(name)…logic(…)`, then `.produce(params)`. */
 export class Agent<
@@ -342,6 +387,8 @@ export class Agent<
   async invoke(options?: AgentInvokeOptions<TTriggerEvent, TEmitEvent, TDeps>): Promise<void> {
     const { params, logic, emits, tools, folds } = this.#definition;
     const { triggerEvent, emit, ask, layers, history, principal, tracing } = options ?? {};
+    const { foldReader, hasAgent }: RuntimeInvokeOptions<TTriggerEvent, TEmitEvent, TDeps> =
+      options ?? {};
     const agentId = this.getId();
     const layersObj = (layers ?? {}) as LayersFromDeps<TDeps>;
     const signal = options?.signal ?? new AbortController().signal;
@@ -370,7 +417,10 @@ export class Agent<
         // no-op – will be wired by the network at runtime
       });
     const outsideNetwork = (what: string) => async () => {
-      throw new Error(`${what} is only available to an agent running in a network`);
+      throw new Error(
+        `${what} is only available to an agent running in a network: ` +
+          `in a test, pass \`${what}\` to \`invoke\``,
+      );
     };
     const rawAsk = (ask ?? outsideNetwork('ask')) as RawAsk;
     const rawRun = (options?.run ?? outsideNetwork('run')) as RawRun;
@@ -401,9 +451,9 @@ export class Agent<
     const invocation = createCallScope(signal);
     const inbox = options?.inbox ?? [];
     try {
-      await logic({
+      const context: Parameters<typeof logic>[0] = {
         params,
-        triggerEvent: triggerEvent ?? (undefined as TTriggerEvent),
+        triggerEvent: triggerEvent as TTriggerEvent,
         emit: madeFrom(rawEmit, guardEmit(rawEmit, guard)),
         ask: guardAsk<TEmitEvent>(rawAsk, guard),
         run: guardRun<TEmitEvent>(rawRun, guard, invocation),
@@ -421,14 +471,14 @@ export class Agent<
           runId,
           contextId,
           emits: this.#declaredEmits,
-          hasAgent: options?.hasAgent,
+          hasAgent,
           run: rawRun,
           start: rawStart,
         }),
         history: history ?? emptyEventHistory,
         folds: foldAccessors(
           folds as ReadonlyArray<TFolds>,
-          options?.foldReader ?? createFoldReader({ history: history ?? emptyEventHistory }),
+          foldReader ?? createFoldReader({ history: history ?? emptyEventHistory }),
         ),
         inbox: Array.isArray(inbox) ? inboxFrom(inbox) : inbox,
         principal,
@@ -443,7 +493,9 @@ export class Agent<
         complete,
         fail,
         reportUsage,
-      });
+      };
+      if (triggerEvent === undefined) tellOfMissingEvent(context, agentId);
+      await logic(context);
     } catch (error) {
       throw invalidEmit ?? error;
     } finally {

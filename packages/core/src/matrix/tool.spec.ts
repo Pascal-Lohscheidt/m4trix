@@ -157,8 +157,16 @@ describe('Tool', () => {
       });
 
     await expect(tool.bind({ layers: {} }).execute({ text: 'hello' })).rejects.toThrow(
-      'ask is only available to a tool of an agent running in a network',
+      'ask is only available to a tool of an agent running in a network: in a test, pass `ask` to `bind`',
     );
+  });
+
+  test('what only the runtime passes is no option of bind', () => {
+    const tool = Tool.of({ name: 'echo', description: 'Echo input' }).define(() => 'x');
+    type Options = Parameters<typeof tool.bind>[0];
+    expectTypeOf<Options>().toHaveProperty('ask');
+    expectTypeOf<Options>().not.toHaveProperty('agentId');
+    expectTypeOf<Options>().not.toHaveProperty('onInvalidEmit');
   });
 
   test('throws on duplicate layer names', () => {

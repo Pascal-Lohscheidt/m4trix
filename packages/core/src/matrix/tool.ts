@@ -224,14 +224,17 @@ type AnyToolEmitFn = ToolEmitFn<unknown>;
 
 /** The `ask`, `run` or `start` of a tool used without a network: nobody could answer. */
 const outsideNetwork = (what: string) => async (): Promise<never> => {
-  throw new Error(`${what} is only available to a tool of an agent running in a network`);
+  throw new Error(
+    `${what} is only available to a tool of an agent running in a network: ` +
+      `in a test, pass \`${what}\` to \`bind\``,
+  );
 };
 
 /** What a call has in place of a run and an event when there are none. */
 const noRun = () => ({ runId: crypto.randomUUID(), eventId: crypto.randomUUID() });
 
 type BindableTool = {
-  bind(options: ToolBindOptions<AnyLayers, EventDef>): BoundTool;
+  bind(options: RuntimeBindOptions<AnyLayers, EventDef>): BoundTool;
 };
 
 /** Per-call options for a bound tool, e.g. from a provider's tool call. */
@@ -295,13 +298,21 @@ export type CallableTool<TInput = unknown, TOutput = unknown> = {
   needsApproval(...args: ToolCallArgs<TInput>): Promise<boolean>;
 };
 
+/** What `tool.bind(…)` takes in place of an agent: give the tool what its function uses. */
 export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
+  /** What the tool gets as `layers`; `{}` for one that needs none. */
   readonly layers: TLayers;
+  /** Gets each event the tool emits, once it is checked. Without it, they go nowhere. */
   readonly emit?: ToolEmitFn<EmitPayload<TEmits>>;
+  /** Answers the tool's `ask` with the payload of the reply. Without it, `ask` rejects. */
   readonly ask?: AskHandler<EmitPayload<TEmits>>;
+  /** Answers the tool's `run` with the payload it waits for. Without it, `run` rejects. */
   readonly run?: RunHandler<EmitPayload<TEmits>>;
+  /** Stands in for the tool's `start`. Without it, `start` rejects. */
   readonly start?: StartHandler<EmitPayload<TEmits>>;
+  /** Aborts every call. Without it, only the signal of a call does. */
   readonly signal?: AbortSignal;
+  /** Called when the tool calls `complete()`. Without it, that does nothing. */
   readonly complete?: () => void;
   /** When set, every call opens a `tool` span (raw input) and ends it with the output or error. */
   readonly tracing?: RunTraceScope;
@@ -309,6 +320,13 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef = never> = {
   readonly reportUsage?: UsageReporter;
   /** The calling run's principal (`ctx.principal` of every call). */
   readonly principal?: Principal;
+};
+
+/** What the tools of an agent are bound with besides. */
+type RuntimeBindOptions<TLayers, TEmits extends EventDef = never> = ToolBindOptions<
+  TLayers,
+  TEmits
+> & {
   /** The calling agent, named on `EmitValidationError`s of the tool's emits. */
   readonly agentId?: string;
   /**
@@ -1075,11 +1093,13 @@ export class Tool<
       ...rerun,
       toJsonSchema: () => structuredClone(jsonSchema),
       bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput> {
+        const { agentId, onInvalidEmit }: RuntimeBindOptions<LayersFromDeps<TDeps>, TEmits> =
+          options;
         // Emits are checked against the tool's own declared events, wherever it is bound.
         const guard = {
           emits: emitEvents,
-          source: { toolName: state.name, agentId: options.agentId },
-          onInvalidEmit: options.onInvalidEmit,
+          source: { toolName: state.name, agentId },
+          onInvalidEmit,
         };
         const rawEmit =
           options.emit ??
@@ -1119,7 +1139,7 @@ export class Tool<
           const toolCallId =
             callOptions?.toolCallId ?? link?.callIdOf(state.name, input) ?? crypto.randomUUID();
           const traced = { name: state.name, toolCallId, ...(span && { span }) };
-          const once = link?.once ?? createOnce({ ...noRun(), agentId: options.agentId });
+          const once = link?.once ?? createOnce({ ...noRun(), agentId });
           const linked = linkAbortSignals([signal, callOptions?.signal]);
           let output: TOutput;
           try {

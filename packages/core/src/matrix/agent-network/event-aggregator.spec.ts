@@ -387,7 +387,8 @@ describe('EventAggregator', () => {
           seen(await folds.count());
         });
 
-      await aggregator.invoke({ triggerEvent: Message.makeBound(meta, { text: 'x' }), foldReader });
+      const fromNetwork = { triggerEvent: Message.makeBound(meta, { text: 'x' }), foldReader };
+      await aggregator.invoke(fromNetwork);
 
       expect(seen).toHaveBeenCalledWith(42);
       expect(foldReader).toHaveBeenCalledWith(Count);

@@ -139,8 +139,53 @@ describe('Agent', () => {
 
     expect(errorSpy).toHaveBeenCalledWith(expect.any(Error));
     expect(errorSpy.mock.calls[0][0]).toMatchObject({
-      message: 'ask is only available to an agent running in a network',
+      message:
+        'ask is only available to an agent running in a network: in a test, pass `ask` to `invoke`',
     });
+  });
+
+  describe('invoke without a triggerEvent', () => {
+    const TaskAdded = AgentNetworkEvent.of('task-added', S.Struct({ title: S.String }));
+
+    test('says so to logic that reads it', async () => {
+      const says =
+        'Agent "reader" was invoked without a triggerEvent, which its logic reads: pass one, such as invoke({ triggerEvent: MyEvent.makeBound({}, payload) })';
+      const reader = Agent.of('reader').listensTo([TaskAdded]);
+      await expect(
+        reader.logic(({ triggerEvent }) => void triggerEvent.payload.title).invoke(),
+      ).rejects.toThrow(says);
+      await expect(reader.logic((ctx) => void ctx.triggerEvent.payload).invoke({})).rejects.toThrow(
+        says,
+      );
+    });
+
+    test('runs logic that never reads it', async () => {
+      const logic = vitest.fn();
+      await Agent.of('deaf')
+        .listensTo([TaskAdded])
+        .logic(({ params, emit }) => logic(params, emit))
+        .invoke();
+      expect(logic).toHaveBeenCalledTimes(1);
+    });
+
+    test('runs logic that hands its context on in a copy', async () => {
+      const copies: object[] = [];
+      const agent = Agent.of('copying')
+        .listensTo([TaskAdded])
+        .logic((ctx) => void copies.push({ ...ctx }));
+      await agent.invoke();
+      await agent.invoke({ triggerEvent: TaskAdded.makeBound({}, { title: 'a' }) });
+      expect(copies[0]).not.toHaveProperty('triggerEvent');
+      expect(copies[1]).toMatchObject({ triggerEvent: { payload: { title: 'a' } } });
+    });
+  });
+
+  test('what only the runtime passes is no option of invoke', () => {
+    const agent = Agent.of('agent').logic(() => {});
+    type Options = NonNullable<Parameters<typeof agent.invoke>[0]>;
+    expectTypeOf<Options>().toHaveProperty('ask');
+    expectTypeOf<Options>().not.toHaveProperty('foldReader');
+    expectTypeOf<Options>().not.toHaveProperty('hasAgent');
   });
 
   test('invoke provides dependency-injected tool collection to logic', async () => {

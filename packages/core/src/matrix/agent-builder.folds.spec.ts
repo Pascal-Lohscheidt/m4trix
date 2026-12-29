@@ -117,6 +117,7 @@ describe('AgentBuilder.folds', () => {
 
   test('a network passes its own reader; it takes precedence over the history', async () => {
     const foldReader = vi.fn<FoldReader>(async (source) => `cached ${source.name}`);
+    const fromNetwork = { history: await historyOf(), foldReader };
     let seen: unknown;
     const agent = Agent.of('agent')
       .folds([Conversation])
@@ -125,11 +126,11 @@ describe('AgentBuilder.folds', () => {
       })
       .produce();
 
-    await agent.invoke({ history: await historyOf(), foldReader });
+    await agent.invoke(fromNetwork);
 
     expect(seen).toBe('cached conversation');
     expect(foldReader).toHaveBeenCalledWith(Conversation);
-    // The public reader only reads: compacting is the runtime's own (without it, compact rejects).
+    // This reader only reads: compacting is the runtime's own (without it, compact rejects).
     expectTypeOf<FoldReader>().toEqualTypeOf<(fold: AnyContextFold) => Promise<unknown>>();
   });
 

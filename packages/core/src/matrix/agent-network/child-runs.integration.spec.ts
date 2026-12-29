@@ -420,8 +420,8 @@ describe('ctx.run', () => {
     }).produce();
     await agent.invoke();
     expect(errors.map(String)).toEqual([
-      'Error: run is only available to an agent running in a network',
-      'Error: start is only available to an agent running in a network',
+      'Error: run is only available to an agent running in a network: in a test, pass `run` to `invoke`',
+      'Error: start is only available to an agent running in a network: in a test, pass `start` to `invoke`',
     ]);
 
     // A test can answer in its place.
@@ -1496,8 +1496,8 @@ describe('tools', () => {
     });
 
     expect(await tool.bind({ layers: {} }).execute({ topic: 'x' })).toBe(
-      'run is only available to a tool of an agent running in a network; ' +
-        'start is only available to a tool of an agent running in a network',
+      'run is only available to a tool of an agent running in a network: in a test, pass `run` to `bind`; ' +
+        'start is only available to a tool of an agent running in a network: in a test, pass `start` to `bind`',
     );
   });
 });
