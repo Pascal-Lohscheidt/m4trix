@@ -331,9 +331,15 @@ export function handleEntry(
         const wants = takesOnly(only);
         const taken = takeFromMailbox(attached, run, wants);
         for (const { envelope, publish, drop } of internals.steering.take(attached, run, wants)) {
-          if (enqueueEmit(envelope.name, (settle) => publish(() => settle(true)))) {
-            taken.push(envelope);
-          } else drop();
+          const isQueued = enqueueEmit(envelope.name, (settle) =>
+            Effect.andThen(
+              publish(() => settle(true)),
+              // When the run goes on without it, another one has it: nothing is lost to a read then.
+              Effect.sync(() => settle(!runEnded())),
+            ),
+          );
+          if (isQueued) taken.push(envelope);
+          else drop();
         }
         if (isNoted) {
           const durable = taken.filter(({ name }) => !internals.isTransient(name));

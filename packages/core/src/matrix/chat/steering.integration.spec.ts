@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { scriptedModel } from '../../testing/scripted-model.js';
 import { Agent } from '../agent.js';
 import { AgentNetwork } from '../agent-network/agent-network.js';
+import { storeKeyOf } from '../agent-network/history.js';
 import type { RunningNetwork } from '../agent-network/running-network.js';
 import type { AgentNetworkStore } from '../agent-network/stores/agent-network-store.js';
 import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-network-store.js';
@@ -268,4 +269,36 @@ describe.each(KINDS)("a chat with whenBusy: 'steer' and %s", (kind) => {
       expect(line.starts()).toHaveLength(3);
     });
   });
+});
+
+test('a LoopAgent answers when what the user wrote meanwhile is in the turn of another process', async () => {
+  const store = createInMemoryNetworkStore({ durable: true });
+  const [one, other] = [await open('a LoopAgent', store), await open('a LoopAgent', store)];
+  const inChat = { contextId: '42' };
+  const once = { ...inChat, whenBusy: 'steer', idempotencyKey: 'k' } as const;
+  const waitsIn = ({ network }: typeof one) =>
+    vi.waitFor(() => {
+      const waiting = network.getRunPlaces().steerersIn(storeKeyOf(inChat));
+      expect(waiting.map((steerer) => steerer.isFree())).toEqual([true]);
+    });
+  const run = await one.app.start(UserMessage.make({ text: 'First' }), inChat);
+  const waiting = one.app.start(UserMessage.make({ text: 'Second' }), once);
+  await waitsIn(one);
+  // The same message was sent there, too, and the turn that has it is over.
+  const beside = { ...inChat, whenBusy: 'parallel' } as const;
+  const theirs = await other.app.start(UserMessage.make({ text: 'Third' }), beside);
+  const taken = other.app.start(UserMessage.make({ text: 'Second' }), once);
+  await waitsIn(other);
+  other.answer('Third');
+  other.answer('Second');
+  expect(await taken).toMatchObject({ runId: theirs.runId });
+  await theirs.outcome();
+
+  one.answer('First');
+  expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  expect(await waiting).toMatchObject({ runId: theirs.runId, duplicate: true });
+  expect(one.model.requests).toHaveLength(1);
+  const events = await one.app.history({ ...inChat, runId: run.runId }).run();
+  const answers = events.filter(({ name }) => name === AssistantMessage.name);
+  expect(answers.map(({ payload }) => (payload as { text: string }).text)).toEqual(['re: First']);
 });

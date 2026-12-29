@@ -1,6 +1,7 @@
 import { Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
+import { ContextFold } from '../context/context-fold.js';
 import { AgentNetworkEvent } from './agent-network-event.js';
 import {
   contextId,
@@ -19,7 +20,7 @@ import {
   type Conduct,
   connectionTo,
 } from './stores/connection.spec-helper.js';
-import { createTalk, Said, say, type TalkOptions } from './when-busy.spec-helper.js';
+import { createTalk, Said, Say, say, type TalkOptions } from './when-busy.spec-helper.js';
 
 /**
  * A message that steers (`whenBusy: 'steer'`) is sent twice: the run that has taken the first one is
@@ -210,6 +211,57 @@ describe('a message that steered is sent again to another process', () => {
     expect([one.heard, other.heard]).toEqual([['1'], ['4', '2']]);
     expect((await logOf(shared)).filter((event) => event === 'say 2')).toHaveLength(1);
     expect(one.error).not.toHaveBeenCalled();
+    await soon(one.expectNothingLeft());
+  });
+});
+
+describe('an agent that takes a message from its inbox which another process has taken', () => {
+  const Texts = ContextFold.of('texts', { scope: 'run' })
+    .initial((): readonly string[] => [])
+    .on(Say, (texts, { payload }) => [...texts, payload.text]);
+
+  /** It listens until the test says so, takes what has come, and reads what its run was told. */
+  async function startListening(shared: Shared) {
+    const listening = createDoor();
+    const took: string[] = [];
+    let read: readonly string[] = [];
+    const listener = Agent.of('listener')
+      .listensTo([Say])
+      .emits([Said])
+      .folds([Texts])
+      .logic(async ({ inbox, folds, emit }) => {
+        await listening.opened;
+        took.push(...inbox.take().map(({ payload }) => payload.text));
+        read = await folds.texts();
+        emit(Said.make({ text: 'all' }));
+      });
+    const talk = createTalk({
+      ...{ hasSpeaker: false, agents: [listener] },
+      setup: { store: shared.store, name: 'support' },
+    });
+    const app = await talk.network.start({ recovery: false });
+    stopAfterwards(app);
+    return { ...talk, app, listen: listening.open, took, read: () => read };
+  }
+
+  it('goes on without it', async () => {
+    const shared = sharedStore();
+    const [one, other] = [await startListening(shared), await startTalk(shared)];
+    const run = await one.app.start(say('1'), { contextId });
+    const steering = one.app.start(say('2'), once);
+    await vi.waitFor(() => expect(one.network.getRunPlaces().areSteered()).toBe(true));
+    const beside = await soon(other.app.start(say('4'), { contextId, whenBusy: 'parallel' }));
+    other.releaseAll();
+    expect(await soon(other.app.start(say('2'), once))).toMatchObject({ duplicate: false });
+    await soon(beside.outcome());
+
+    one.listen();
+    expect(await soon(steering)).toMatchObject({ runId: beside.runId, duplicate: true });
+    expect(await soon(run.outcome())).toMatchObject({ status: 'completed' });
+    expect(one.took).toEqual(['2']);
+    expect(one.read()).toEqual(['1']);
+    expect(one.error).not.toHaveBeenCalled();
+    expect((await logOf(shared)).filter((event) => event === 'say 2')).toHaveLength(1);
     await soon(one.expectNothingLeft());
   });
 });
