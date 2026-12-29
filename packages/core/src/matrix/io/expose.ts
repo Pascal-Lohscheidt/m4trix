@@ -71,6 +71,7 @@ import {
 } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError, type ValidationIssue } from '../validation.js';
 import { beginsNothing, beginsWith, once } from './auth-context.js';
+import { isTagged } from '../tagged.js';
 import { type ClientFailure, safeErrorMessage, tellClient } from './client-errors.js';
 import { conversationStreams, toEnvelope } from './conversation-stream.js';
 import {
@@ -206,7 +207,7 @@ async function letBegin(
     });
   } catch (error) {
     // The JSON is what the client sent.
-    throw error instanceof InvalidEventError && error.fromJson
+    throw isTagged<InvalidEventError>(error, 'InvalidEventError') && error.fromJson
       ? new ExposeValidationError(error.issues)
       : error;
   } finally {

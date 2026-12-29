@@ -1,6 +1,7 @@
 import { workersOf } from './agent-network/last-words.js';
 import type { PlacedCall } from './agent-network/place.js';
-import { ToolTimeoutError } from './tool-errors.js';
+import { isTagged } from './tagged.js';
+import type { ToolTimeoutError } from './tool-errors.js';
 
 /**
  * An invocation of an agent, or one attempt of a tool call, as what is begun in it sees it (`run`):
@@ -58,7 +59,7 @@ export function createCallScope(
     },
     reason: () => signal.reason,
     isOver: () => isOver,
-    isLeft: () => signal.reason instanceof ToolTimeoutError,
+    isLeft: () => isTagged<ToolTimeoutError>(signal.reason, 'ToolTimeoutError'),
     end: () => {
       isOver = true;
       if (listeners.size > 0) stop();

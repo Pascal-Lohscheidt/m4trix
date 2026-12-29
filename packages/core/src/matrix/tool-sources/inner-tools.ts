@@ -1,6 +1,7 @@
 import { Result } from 'effect';
 import { outerRunOf } from '../agent-network/place.js';
 import { wireCodecOf } from '../json-codec.js';
+import { isTagged } from '../tagged.js';
 import {
   type AnyToolDefinition,
   type BoundTool,
@@ -9,7 +10,7 @@ import {
   type ToolExecuteOptions,
   type ToolExecutionContext,
 } from '../tool.js';
-import { asAnswer, errorOf, ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
+import { asAnswer, errorOf, type ToolApprovalError, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolSource, ToolSourceContext } from '../tool-source.js';
 import { isRecord } from './json-schema-tool.js';
 
@@ -89,7 +90,7 @@ export const cannotAsk = (toolName: string): string =>
 
 const runInnerTool: RunInnerTool = async (tool, input, options) => {
   const result = await tool.executeForModel(input, options).catch((error: unknown) => {
-    const isAsking = error instanceof ToolApprovalError;
+    const isAsking = isTagged<ToolApprovalError>(error, 'ToolApprovalError');
     throw isAsking ? asAnswer(new Error(cannotAsk(error.toolName))) : error;
   });
   if (!result.ok) throw errorOf(result.error);

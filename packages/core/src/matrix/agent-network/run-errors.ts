@@ -1,3 +1,4 @@
+import { isTagged } from '../tagged.js';
 import type { RunMeta } from './envelope.js';
 import type {
   FailedOutcome,
@@ -205,7 +206,7 @@ function originOf(outcome: FailedOutcome): {
   let error = outcome.error;
   while (error instanceof Error && !seen.has(error)) {
     seen.add(error);
-    if (error instanceof RunEndedError && error.outcome.status === 'failed') {
+    if (isTagged<RunEndedError>(error, 'RunEndedError') && error.outcome.status === 'failed') {
       origin = { outcome: error.outcome, level: origin.level + 1 };
     }
     error = (error as { cause?: unknown }).cause;

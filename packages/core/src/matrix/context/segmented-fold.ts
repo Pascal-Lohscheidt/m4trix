@@ -2,6 +2,7 @@ import { Schema as S } from 'effect';
 import type { EventEnvelope } from '../agent-builder.js';
 import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/envelope.js';
+import { isTagged } from '../tagged.js';
 import {
   type AnyContextFold,
   type ContextFoldBase,
@@ -282,6 +283,8 @@ const emptySegmentedState = (): AnySegmentedState => ({ segments: [] });
  * over its segments.
  */
 class SegmentedFoldImpl extends ContextFoldImpl {
+  override readonly _tag = 'SegmentedFold';
+
   constructor(
     definition: FoldDefinition,
     /** The data field `attach`'s `kind` compares. */
@@ -354,12 +357,9 @@ class SegmentedFoldImpl extends ContextFoldImpl {
   }
 }
 
-/**
- * A fold built by `SegmentedFold.of` (by class: a `ContextFold` whose state has segments
- * is not one).
- */
+/** A fold built by `SegmentedFold.of`: a `ContextFold` whose state has segments is not one. */
 export function isSegmentedFold(value: unknown): value is AnySegmentedFold {
-  return value instanceof SegmentedFoldImpl;
+  return isTagged<SegmentedFoldImpl>(value, 'SegmentedFold');
 }
 
 /**

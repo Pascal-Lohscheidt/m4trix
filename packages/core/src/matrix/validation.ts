@@ -14,6 +14,7 @@ import type {
 import type { CallScope } from './call-scope.js';
 import { linkOf } from './invocation-link.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
+import { isTagged } from './tagged.js';
 import type { TracedToolCall } from './tracing/network-tracer.js';
 import { formatIssueList, toValidationIssues, type ValidationIssue } from './validation-issue.js';
 
@@ -196,10 +197,7 @@ export class EmitValidationError extends Error {
 
 /** True for an `EmitValidationError`, also one from another copy of this module. */
 export function isEmitValidationError(error: unknown): error is EmitValidationError {
-  return (
-    error instanceof EmitValidationError ||
-    (error instanceof Error && (error as { _tag?: unknown })._tag === 'EmitValidationError')
-  );
+  return isTagged<EmitValidationError>(error, 'EmitValidationError');
 }
 
 function emitErrorMessage(options: EmitValidationErrorOptions): string {

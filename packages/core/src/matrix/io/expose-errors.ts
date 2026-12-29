@@ -5,6 +5,7 @@ import {
   PositionNotFoundError,
   RunIdInUseError,
 } from '../agent-network/run-errors.js';
+import { isTagged } from '../tagged.js';
 import type { ValidationIssue } from '../validation.js';
 
 /** Thrown when auth denies the request */
@@ -155,8 +156,11 @@ export class ExposeNotAcceptableError extends Error {
   }
 }
 
-/** Why a request was refused: the errors with an HTTP status, which adapters answer it with. */
-const REFUSALS = [
+/**
+ * Why a request was refused: the errors with an HTTP status, which adapters answer it with. By their
+ * `_tag`: an endpoint may be of another copy of this package than the app that refused the request.
+ */
+const REFUSALS = {
   ExposeAuthError,
   ExposeValidationError,
   ExposeRunNotFoundError,
@@ -168,11 +172,11 @@ const REFUSALS = [
   RunIdInUseError,
   ConversationBusyError,
   NetworkStoppedError,
-] as const;
-type Refusal = InstanceType<(typeof REFUSALS)[number]>;
+};
+type Refusal = InstanceType<(typeof REFUSALS)[keyof typeof REFUSALS]>;
+const REFUSAL_TAGS = Object.keys(REFUSALS) as ReadonlyArray<Refusal['_tag']>;
 
-const isRefusal = (error: unknown): error is Refusal =>
-  REFUSALS.some((refusal) => error instanceof refusal);
+const isRefusal = (error: unknown): error is Refusal => isTagged<Refusal>(error, ...REFUSAL_TAGS);
 
 /** The answer to a request that failed with `error`; `undefined` when it was not refused. */
 export function refusalAnswer(
@@ -180,7 +184,7 @@ export function refusalAnswer(
 ): { readonly status: number; readonly text: string; readonly isJson: boolean } | undefined {
   if (!isRefusal(error)) return undefined;
   const { status } = error;
-  return error instanceof ExposeAuthError
+  return error._tag === 'ExposeAuthError'
     ? { status, text: error.message, isJson: false }
     : { status, text: JSON.stringify(error.toJSON()), isJson: true };
 }

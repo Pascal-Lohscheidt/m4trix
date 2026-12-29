@@ -14,6 +14,7 @@ import { pickTimeouts } from '../agent-network/run-starter.js';
 import { AssistantMessage, AssistantStep, UserMessage } from '../chat/events.js';
 import type { LayersFromDeps } from '../dependency-layer.js';
 import { linkBehind } from '../invocation-link.js';
+import { isTagged } from '../tagged.js';
 import {
   type AnyToolDefinition,
   Tool,
@@ -211,7 +212,7 @@ export function subAgentTool<
     try {
       return answerOf(await run(event, { ...both, until, runId }), await said());
     } catch (error) {
-      if (!(error instanceof RunEndedError)) throw error;
+      if (!isTagged<RunEndedError>(error, 'RunEndedError')) throw error;
       const { status, payload } = error.outcome;
       const why = failureOf({ status, ...payload }, await said());
       throw asAnswer(Object.assign(new Error(why), { cause: error }));

@@ -1,3 +1,4 @@
+import { isTagged } from '../../tagged.js';
 import type { AgentNetworkStoreKey, StoredEvent } from './agent-network-store.js';
 
 /**
@@ -380,4 +381,4 @@ export class RunFencedError extends Error {
 
 /** True for a `RunFencedError`, also for one of another copy of this package. */
 export const isFencedError = (error: unknown): error is RunFencedError =>
-  (error as { readonly _tag?: unknown } | null | undefined)?._tag === 'RunFencedError';
+  isTagged<RunFencedError>(error, 'RunFencedError');

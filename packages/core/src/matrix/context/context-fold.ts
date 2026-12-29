@@ -3,6 +3,7 @@ import type { EventEnvelope } from '../agent-builder.js';
 import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
 import type { Envelope } from '../agent-network/envelope.js';
 import { decodeJson } from '../json-codec.js';
+import { isTagged } from '../tagged.js';
 import { type FoldCheckpointEventName, foldCheckpointEventName } from './fold-checkpoint.js';
 
 /**
@@ -430,6 +431,8 @@ type BuilderDefinition = Pick<FoldDefinition, 'name' | 'version' | 'scope' | 'st
 
 /** Runtime of `ContextFoldBuilder`. */
 class ContextFoldBuilderImpl {
+  readonly _tag = 'ContextFoldBuilder';
+
   constructor(private readonly definition: BuilderDefinition) {}
 
   get name(): string {
@@ -458,6 +461,7 @@ class ContextFoldBuilderImpl {
  * `with`). `SegmentedFoldImpl` extends it.
  */
 export class ContextFoldImpl {
+  readonly _tag: 'ContextFold' | 'SegmentedFold' = 'ContextFold';
   readonly name: string;
   readonly version: number;
   readonly scope: FoldScope;
@@ -600,6 +604,10 @@ export class ContextFoldImpl {
   }
 }
 
+/** A fold that is built, a segmented one or not, of this copy of the package or another. */
+const isFoldImpl = (value: unknown): value is ContextFoldImpl =>
+  isTagged<ContextFoldImpl>(value, 'ContextFold', 'SegmentedFold');
+
 /**
  * Defines a context fold.
  *
@@ -694,7 +702,7 @@ export const ContextFold: {
   },
 
   validate(source: unknown): asserts source is AnyContextFold {
-    if (source instanceof ContextFoldBuilderImpl) {
+    if (isTagged<ContextFoldBuilderImpl>(source, 'ContextFoldBuilder')) {
       throw foldDefinitionError(
         'ContextFold',
         source.name,
@@ -702,7 +710,7 @@ export const ContextFold: {
       );
     }
     const viewed = (source as { readonly fold?: unknown } | undefined)?.fold;
-    if (typeof source === 'function' && viewed instanceof ContextFoldImpl) {
+    if (typeof source === 'function' && isFoldImpl(viewed)) {
       const { name } = viewed;
       throw new ContextFoldDefinitionError(
         name,
@@ -711,7 +719,7 @@ export const ContextFold: {
           'the view with the state and a budget.',
       );
     }
-    if (!(source instanceof ContextFoldImpl)) {
+    if (!isFoldImpl(source)) {
       const name = String((source as { readonly name?: unknown } | undefined)?.name);
       throw new ContextFoldDefinitionError(
         name,

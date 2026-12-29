@@ -1,3 +1,4 @@
+import { isTagged } from './tagged.js';
 import { formatIssueList, type ValidationIssue } from './validation-issue.js';
 
 /**
@@ -167,15 +168,15 @@ export function errorOf({
 
 /** Maps a typed tool error to its model-facing form; `undefined` for anything else. */
 export function toToolModelError(error: unknown): ToolModelError | undefined {
-  if (error instanceof ToolInputError) {
+  if (isTagged<ToolInputError>(error, 'ToolInputError')) {
     return { kind: 'invalid_input', message: error.message, issues: error.issues };
   }
   // The model knows which tool it called.
-  if (error instanceof ToolExecutionError) return executionError(error.cause);
-  if (error instanceof ToolTimeoutError) {
+  if (isTagged<ToolExecutionError>(error, 'ToolExecutionError')) return executionError(error.cause);
+  if (isTagged<ToolTimeoutError>(error, 'ToolTimeoutError')) {
     return { kind: 'timeout', message: error.message };
   }
-  if (error instanceof ToolOutputError) {
+  if (isTagged<ToolOutputError>(error, 'ToolOutputError')) {
     // Without the issues, which are for whoever wrote the tool: other input does not fix them.
     return {
       kind: 'invalid_output',
