@@ -1094,8 +1094,10 @@ export class Tool<
       ...rerun,
       toJsonSchema: () => structuredClone(jsonSchema),
       bind(options: ToolBindOptions<LayersFromDeps<TDeps>, TEmits>): BoundTool<TInput, TOutput> {
-        const { agentId, onInvalidEmit }: RuntimeBindOptions<LayersFromDeps<TDeps>, TEmits> =
-          options;
+        const {
+          agentId,
+          onInvalidEmit,
+        }: RuntimeBindOptions<LayersFromDeps<TDeps>, TEmits> = options;
         // Emits are checked against the tool's own declared events, wherever it is bound.
         const guard = {
           emits: emitEvents,

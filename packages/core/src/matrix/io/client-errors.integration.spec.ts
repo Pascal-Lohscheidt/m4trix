@@ -12,8 +12,8 @@ import { createInMemoryNetworkStore } from '../agent-network/stores/inmemory-net
 import { pipeSSE } from './adapters/sse-writer.js';
 import type { ClientFailure } from './client-errors.js';
 import {
-  type ProxyExposeContext,
   defineProxyKind,
+  type ProxyExposeContext,
   registerSSEStream,
   type SseProxyConsumerOptions,
 } from './proxy-consumer.js';

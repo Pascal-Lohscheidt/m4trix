@@ -6,8 +6,8 @@ import {
   type AnyAgent,
 } from '../agent-network/agent-network.js';
 import type { AgentNetworkEventDef } from '../agent-network/agent-network-event.js';
-import type { Envelope } from '../agent-network/envelope.js';
 import { ChildRunEnded } from '../agent-network/child-run-ended.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import { ModelConversation, taskConversation } from '../chat/conversation.js';
 import { decisionsWait } from '../chat/decisions-wait.js';
 import { ANSWER_TOOL_NAME } from '../chat/event-names.js';

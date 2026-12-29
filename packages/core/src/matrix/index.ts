@@ -126,16 +126,12 @@ export {
   type ReadContextOptions,
   type StoredEvent,
 } from './agent-network/stores/agent-network-store.js';
-export {
-  StoreTimeoutError,
-} from './agent-network/stores/bounded-store.js';
+export { StoreTimeoutError } from './agent-network/stores/bounded-store.js';
 export {
   createInMemoryNetworkStore,
   type InMemoryNetworkStoreOptions,
 } from './agent-network/stores/inmemory-network-store.js';
-export {
-  postgresStoreSchema,
-} from './agent-network/stores/postgres-schema.js';
+export { postgresStoreSchema } from './agent-network/stores/postgres-schema.js';
 export {
   createPostgresStore,
   type PostgresQuery,
@@ -216,9 +212,7 @@ export {
   type FoldScope,
   type FoldStateOf,
 } from './context/context-fold.js';
-export {
-  type FoldCacheOptions,
-} from './context/fold-cache.js';
+export type { FoldCacheOptions } from './context/fold-cache.js';
 export {
   type FoldCheckpointEnvelope,
   type FoldCheckpointEventName,
@@ -236,9 +230,7 @@ export type {
   SegmentedCompactOptions,
   SegmentedFoldCompact,
 } from './context/fold-compaction.js';
-export type {
-  FoldAccessors,
-} from './context/fold-reader.js';
+export type { FoldAccessors } from './context/fold-reader.js';
 export {
   type AnySegmentedFold,
   type AnySegmentedState,

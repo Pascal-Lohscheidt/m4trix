@@ -159,7 +159,9 @@ function assertReadContextOptions({ limit, before, after }: ReadContextOptions):
     throw new Error('history.context: before must be a cursor string (the `before` of a page)');
   }
   if (after !== undefined && typeof after !== 'string') {
-    throw new Error('history.context: after must be a cursor string (the `after` of a page or of latest)');
+    throw new Error(
+      'history.context: after must be a cursor string (the `after` of a page or of latest)',
+    );
   }
   if (after !== undefined && before !== undefined) {
     throw new Error('history.context: pass after or before, not both');

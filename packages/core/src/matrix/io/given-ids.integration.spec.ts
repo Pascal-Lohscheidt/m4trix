@@ -9,11 +9,7 @@ import { chatEndpoint } from '../chat/chat-endpoint.js';
 import { ContextFold } from '../context/context-fold.js';
 import { InvalidEventError } from '../validation.js';
 import { FetchEndpoint, type FetchEndpointOptions } from './adapters/fetch-endpoint.js';
-import {
-  type ProxyExposeContext,
-  defineProxyKind,
-  registerSSEStream,
-} from './proxy-consumer.js';
+import { defineProxyKind, type ProxyExposeContext, registerSSEStream } from './proxy-consumer.js';
 
 /** Ids that a client gives a run or a conversation go into the index of a store. */
 

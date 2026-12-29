@@ -64,6 +64,7 @@ import { isFoldCheckpointEvent } from '../context/fold-checkpoint.js';
 import { assertLayersProvided, type DependencyLayerDef } from '../dependency-layer.js';
 import { millisOf } from '../duration.js';
 import { assertPrincipal, type Principal } from '../principal.js';
+import { isTagged } from '../tagged.js';
 import {
   guardNetworkTracer,
   noopNetworkTracer,
@@ -71,7 +72,6 @@ import {
 } from '../tracing/network-tracer.js';
 import { acceptJson, InvalidEventError, type ValidationIssue } from '../validation.js';
 import { beginsNothing, beginsWith, once } from './auth-context.js';
-import { isTagged } from '../tagged.js';
 import { type ClientFailure, safeErrorMessage, tellClient } from './client-errors.js';
 import { conversationStreams, toEnvelope } from './conversation-stream.js';
 import {

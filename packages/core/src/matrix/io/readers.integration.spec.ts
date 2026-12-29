@@ -9,9 +9,9 @@ import type { RunningNetwork } from '../agent-network/running-network.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { SlowReaderError } from '../index.js';
 import {
+  defineProxyKind,
   type InteractiveProxyHandle,
   type ProxyExposeContext,
-  defineProxyKind,
   registerSSEStream,
 } from './proxy-consumer.js';
 import type { ExposedStream } from './types.js';

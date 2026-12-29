@@ -1399,10 +1399,9 @@ describe('tools', () => {
     const { result, events } = await go(app, { children: true });
 
     expect(result).toBe('about bees, completed');
-    expect(events.filter(({ name }) => name === 'research').map(({ meta }) => meta.agentId)).toEqual([
-      'lead',
-      'lead',
-    ]);
+    expect(
+      events.filter(({ name }) => name === 'research').map(({ meta }) => meta.agentId),
+    ).toEqual(['lead', 'lead']);
   });
 
   test('a child ends with the attempt it was run in: at its timeout, and when it is cancelled', async () => {

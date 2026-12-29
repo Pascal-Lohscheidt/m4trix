@@ -6,11 +6,7 @@ import {
   type EventMeta,
   EventMetaSchema,
 } from '../agent-network/agent-network-event.js';
-import {
-  channelHasProxy,
-  type ProxyDef,
-  type ProxyDirection,
-} from '../agent-network/channel.js';
+import { channelHasProxy, type ProxyDef, type ProxyDirection } from '../agent-network/channel.js';
 import {
   acceptPublish,
   acceptWire,

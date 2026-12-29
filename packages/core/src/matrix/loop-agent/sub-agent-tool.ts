@@ -3,7 +3,7 @@ import {
   AgentNetworkEvent,
   type AgentNetworkEventDef,
 } from '../agent-network/agent-network-event.js';
-import { RunEndedError } from '../agent-network/run-errors.js';
+import type { RunEndedError } from '../agent-network/run-errors.js';
 import {
   type ChildEndedPayload,
   pickRunLimits,

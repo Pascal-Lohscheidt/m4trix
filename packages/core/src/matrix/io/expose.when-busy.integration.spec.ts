@@ -6,8 +6,8 @@ import { createTalk, Said, say } from '../agent-network/when-busy.spec-helper.js
 import { sseEventId } from './expose.js';
 import type { Page } from './page.spec-helper.js';
 import {
-  type InteractiveProxyHandle,
   defineProxyKind,
+  type InteractiveProxyHandle,
   registerSSEStream,
   type SseProxyConsumerOptions,
 } from './proxy-consumer.js';

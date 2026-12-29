@@ -249,7 +249,6 @@ const DEFAULT_CAPACITY = 16;
 /** How many events may wait for a reader of a channel (`subscribe`) before it is ended. */
 const EVENTS_WAITING = 1_000;
 
-
 /** Upper bound `endRun` waits for aborted invocations: for their tracing, and their last words. */
 const SETTLE_TIMEOUT = Duration.seconds(5);
 

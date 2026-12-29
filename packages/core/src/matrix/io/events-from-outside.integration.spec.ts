@@ -12,8 +12,8 @@ import type { RunningNetwork } from '../agent-network/running-network.js';
 import { ChannelName } from '../identifiers/channel-name.js';
 import { InvalidEventError } from '../validation.js';
 import {
-  type ProxyExposeContext,
   defineProxyKind,
+  type ProxyExposeContext,
   registerSSEStream,
   type SseProxyHandle,
 } from './proxy-consumer.js';

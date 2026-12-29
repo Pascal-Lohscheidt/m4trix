@@ -1009,7 +1009,9 @@ export function runLedgerContract(test: StoreContractTestApi, createStore: Creat
       const claimed: string[] = [];
       await eventually(async () => {
         const answers = await Promise.all(
-          claimers.map((each) => runs.claim({ owner: each, leaseMs: LONG_LEASE, network, limit: 3 })),
+          claimers.map((each) =>
+            runs.claim({ owner: each, leaseMs: LONG_LEASE, network, limit: 3 }),
+          ),
         );
         for (const answer of answers) {
           expect(answer.length <= 3).toEqual(true);

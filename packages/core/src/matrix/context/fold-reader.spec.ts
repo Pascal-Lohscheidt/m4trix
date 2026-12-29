@@ -19,10 +19,7 @@ import {
   type FoldReadStateOf,
   type FoldStateOf,
 } from './context-fold.js';
-import {
-  createFoldCache,
-  type FoldCacheOptions,
-} from './fold-cache.js';
+import { createFoldCache, type FoldCacheOptions } from './fold-cache.js';
 import type { FoldAccessor } from './fold-compaction.js';
 import {
   addFolds,

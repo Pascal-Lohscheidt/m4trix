@@ -16,9 +16,7 @@ import { supportChat } from '../chat/support-chat.spec-helper.js';
 import { testPages } from '../chat/test-page.spec-helper.js';
 import { ExpressEndpoint, type ExpressResponse } from './adapters/express-endpoint.js';
 import { FetchEndpoint, type FetchHandler } from './adapters/fetch-endpoint.js';
-import {
-  ExposePayloadTooLargeError,
-} from './expose-errors.js';
+import { ExposePayloadTooLargeError } from './expose-errors.js';
 import { registerSSEStream, type SseProxyConsumerOptions } from './proxy-consumer.js';
 
 const Ask = AgentNetworkEvent.of('ask', S.Struct({ text: S.String }));

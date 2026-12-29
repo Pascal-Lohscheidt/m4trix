@@ -6,8 +6,8 @@
  * reject).
  */
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import type { Envelope } from '../agent-network/envelope.js';
 import { AgentNetworkEvent, S } from '../agent-network/agent-network-event.js';
+import type { Envelope } from '../agent-network/envelope.js';
 import type { FoldStateOf } from './context-fold.js';
 import { type Segment, SegmentedFold } from './segmented-fold.js';
 import { ContextStrategy } from './strategies.js';

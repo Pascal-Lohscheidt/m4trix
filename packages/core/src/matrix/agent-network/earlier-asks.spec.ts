@@ -15,7 +15,11 @@ const note = (agentId: string, eventId: string, value: unknown) => ({
   value,
 });
 const go = event('go', 'go');
-const question = event('question', 'q', { agentId: 'asker', causationId: 'go', correlationId: 'q' });
+const question = event('question', 'q', {
+  agentId: 'asker',
+  causationId: 'go',
+  correlationId: 'q',
+});
 
 const recall = (
   log: readonly StoredEvent[],

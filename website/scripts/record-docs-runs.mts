@@ -36,7 +36,6 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as CoreModule from '../../packages/core/src/index.js';
-import type * as NetworkModule from '../../packages/core/src/matrix/agent-network/agent-network.js';
 import type {
   AgentNetwork,
   AnyAgent,
@@ -45,6 +44,7 @@ import type {
   NetworkTracer,
   RunOutcome,
 } from '../../packages/core/src/index.js';
+import type * as NetworkModule from '../../packages/core/src/matrix/agent-network/agent-network.js';
 import type { DocsRun, DocsRunEvent, DocsRunTopology } from '../src/lib/docs/runs/types.js';
 
 const WEBSITE = resolve(dirname(fileURLToPath(import.meta.url)), '..');

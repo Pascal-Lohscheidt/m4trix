@@ -2,8 +2,8 @@ import { Redacted, Schema as S } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent.js';
 import {
-  type ProxyExposeContext,
   defineProxyKind,
+  type ProxyExposeContext,
   registerSSEStream,
 } from '../io/proxy-consumer.js';
 import { InvalidEventError } from '../validation.js';

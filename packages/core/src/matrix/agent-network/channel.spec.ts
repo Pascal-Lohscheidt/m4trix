@@ -66,7 +66,9 @@ describe('Channel', () => {
     test('builder methods are chainable', () => {
       const evt = AgentNetworkEvent.of('evt', S.String);
 
-      const ch = new ConfiguredChannel(ChannelName('main')).events([evt]).proxy(channelProxies.sse());
+      const ch = new ConfiguredChannel(ChannelName('main'))
+        .events([evt])
+        .proxy(channelProxies.sse());
 
       expect(ch.getEvents()).toHaveLength(1);
       expect(ch.getProxies()[0]?.kind).toBe('sse');

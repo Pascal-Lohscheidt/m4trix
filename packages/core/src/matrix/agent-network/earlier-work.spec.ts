@@ -131,7 +131,11 @@ describe('readEarlierWork', () => {
     ],
     [false, 'a report, and an event from outside', [report, event('go')]],
     [false, 'an event from outside, and a report', [event('go'), report]],
-    [false, 'what an agent began it with, and a report', [event('go', { agentId: 'boss' }), report]],
+    [
+      false,
+      'what an agent began it with, and a report',
+      [event('go', { agentId: 'boss' }), report],
+    ],
     [false, 'nothing in it', []],
   ])('says whether a run is only for reports (%s): one with %s', (isForReports, _, log) => {
     expect(readEarlierWork({ epoch: 2, log, notes: [] }).isForReports).toBe(isForReports);

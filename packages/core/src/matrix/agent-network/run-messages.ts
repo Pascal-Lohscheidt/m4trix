@@ -1,8 +1,8 @@
 import { Effect } from 'effect';
-import { InvalidEventError, type ValidationIssue } from '../validation.js';
+import { isTagged } from '../tagged.js';
+import type { InvalidEventError, ValidationIssue } from '../validation.js';
 import type { AgentNetwork } from './agent-network.js';
 import type { EventMeta } from './agent-network-event.js';
-import { isTagged } from '../tagged.js';
 import { ChannelName } from './channel.js';
 import type { DetachedOrigin } from './detached-runs.js';
 import type { Envelope } from './envelope.js';
@@ -207,10 +207,9 @@ export function createRunReceiver(own: {
         done();
         return;
       }
-      const issues =
-        isTagged<InvalidEventError>(error, 'InvalidEventError')
-          ? error.issues
-          : [{ path: '', message: String(error) }];
+      const issues = isTagged<InvalidEventError>(error, 'InvalidEventError')
+        ? error.issues
+        : [{ path: '', message: String(error) }];
       // A process before this one may have promised it to an ask.
       run.returnAnswer(id);
       await noteReply(running, id, { isTaken: false, issues });
