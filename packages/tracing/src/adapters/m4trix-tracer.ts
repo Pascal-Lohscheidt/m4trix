@@ -53,7 +53,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
     let isOpen = true;
     return {
       runId: span.runId,
-      end: async (output, error) => {
+      end: async (output, error, endOptions) => {
         if (!isOpen) return;
         isOpen = false;
         // LLM spans usually end with the model's message, which carries usage and the model.
@@ -64,7 +64,7 @@ export function toM4trixTracer(tracer: Tracer, options: M4trixTracerOptions = {}
         await Promise.all([
           span.end({
             output,
-            ...(error ? { error } : {}),
+            ...endResult(error, endOptions),
             ...(report ? withUsage(report.usage, details) : details),
           }),
           // No call is left that it could be the usage of.
@@ -207,7 +207,7 @@ function usageTokens(usage: UsageReport): TraceTokens | undefined {
   };
 }
 
-/** A cancelled run is recorded as cancelled even though core passes an error for older tracers. */
+/** What is cancelled is recorded as cancelled even though core passes an error for older tracers. */
 function endResult(error: Error | undefined, options?: NetworkTraceEndOptions): EndRunInput {
   if (options?.goesOnElsewhere) return { goesOnElsewhere: true };
   if (options?.status === 'cancelled') return { cancelled: true };
@@ -216,5 +216,5 @@ function endResult(error: Error | undefined, options?: NetworkTraceEndOptions): 
 
 const spanOf = (span: RunHandle): RunSpan => ({
   runId: span.runId,
-  end: (output, error) => span.end({ output, ...(error ? { error } : {}) }),
+  end: (output, error, options) => span.end({ output, ...endResult(error, options) }),
 });

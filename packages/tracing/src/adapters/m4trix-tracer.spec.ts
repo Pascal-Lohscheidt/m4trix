@@ -24,6 +24,7 @@ import {
   type TraceEvent,
   Tracer,
   type TracerOptions,
+  type TraceStore,
 } from '../index.js';
 import { recordingTraceStore } from '../testing/recording-stores.js';
 import { toM4trixTracer } from './m4trix-tracer.js';
@@ -982,6 +983,90 @@ describe('toM4trixTracer in an agent network', () => {
     await Promise.all([first.stop(), second.stop()]);
   });
 
+  /**
+   * An app whose agent calls a model, then a tool, then the model again. In the first process the
+   * `cutOff` call never ends by itself.
+   */
+  const startChat = (
+    traceStore: TraceStore,
+    store: AgentNetworkStore,
+    cutOff?: 'model' | 'tool',
+  ) => {
+    const never = new Promise<never>(() => {});
+    const lookUp = Tool.of({ name: 'look_up', description: 'Looks something up' })
+      .input(S.Struct({}))
+      .output(S.String)
+      .define(({ signal }) =>
+        cutOff !== 'tool'
+          ? 'found'
+          : new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason));
+            }),
+      );
+    const model = scriptedModel(({ messages }) =>
+      messages.at(-1)?.role === 'tool'
+        ? { text: 'Here it is.', ...(cutOff === 'model' && { waitFor: never }) }
+        : { toolCalls: [{ toolName: 'look_up' }] },
+    );
+    return AgentNetwork.setup(
+      ({ mainChannel, registerAgent }) => {
+        registerAgent(LoopAgent.of('assistant', { model, tools: [lookUp] }))
+          .subscribe(mainChannel)
+          .publishTo(mainChannel);
+      },
+      {
+        ...{ name: 'support', store, logger: { warn: () => {}, error: () => {} } },
+        networkTracer: toM4trixTracer(Tracer.from(traceStore, { flushIntervalMs: 20 })),
+      },
+    ).start();
+  };
+  const CUT_OFF = { model: 'llm', tool: 'tool' } as const;
+
+  it.each([
+    'model',
+    'tool',
+  ] as const)('has no error in the trace of a run that is stopped while its %s is at work', async (cutOff) => {
+    const { traceStore, structure } = recordingTraceStore();
+    const app = await startChat(traceStore, createInMemoryNetworkStore(), cutOff);
+    const run = await app.start(UserMessage.make({ text: 'Hi' }), { contextId: 'chat' });
+    const statuses = async () =>
+      ((await structure.getTrace(run.runId))?.runs ?? []).map(
+        ({ type, status }) => `${type} ${status}`,
+      );
+    await expectEventually(async () =>
+      expect(await statuses()).toContain(`${CUT_OFF[cutOff]} running`),
+    );
+    await run.cancel();
+    await app.stop();
+    expect(structure.trace(run.runId)).toMatchObject({ status: 'cancelled' });
+    expect(await statuses()).toContain(`${CUT_OFF[cutOff]} cancelled`);
+  });
+
+  it.each([
+    'model',
+    'tool',
+  ] as const)('has no error in the trace of a run that moves to another server while its %s is at work', async (cutOff) => {
+    const { traceStore, structure } = recordingTraceStore();
+    const store = createInMemoryNetworkStore({ durable: true });
+    const first = await startChat(traceStore, store, cutOff);
+    const run = await first.start(UserMessage.make({ text: 'Hi' }), { contextId: 'chat' });
+    const statuses = async () =>
+      ((await structure.getTrace(run.runId))?.runs ?? []).map(
+        ({ type, status }) => `${type} ${status}`,
+      );
+    await expectEventually(async () =>
+      expect(await statuses()).toContain(`${CUT_OFF[cutOff]} running`),
+    );
+    const second = await startChat(traceStore, store);
+    await first.stop();
+    await expectEventually(
+      () => expect(structure.trace(run.runId)).toMatchObject({ status: 'success' }),
+      10_000,
+    );
+    expect(await statuses()).toContain(`${CUT_OFF[cutOff]} cancelled`);
+    await second.stop();
+  });
+
   it('keeps answering requests when the trace store is down', async () => {
     const { tracer, structure, payloads } = setup();
     structure.unavailable = true;
@@ -1004,11 +1089,14 @@ function answeredUntil<T extends object>(target: T, isSilent: () => boolean): T 
   });
 }
 
-async function expectEventually(assertion: () => void, timeoutMs = 1000): Promise<void> {
+async function expectEventually(
+  assertion: () => void | Promise<void>,
+  timeoutMs = 1000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      assertion();
+      await assertion();
       return;
     } catch (error) {
       if (Date.now() > deadline) throw error;
