@@ -1,0 +1,154 @@
+{
+  "crash": {
+    "runs": [
+      ["A", 0, 32, 733],
+      ["A", 1, 744, 1444],
+      ["A", 2, 1449, 2151],
+      ["A", 3, 2157, -2508],
+      ["B", 3, 33820, 34521],
+      ["B", 4, 34533, 35235]
+    ],
+    "marks": [
+      [2156, "bank", "paid", null],
+      [2508, "A", "kill -9"],
+      [33820, "bank", "key known, not paid again", null]
+    ],
+    "shows": [
+      [1, "page", "running", []],
+      [743, "page", "running", ["find_order: running"]],
+      [1448, "page", "running", ["find_order: done"]],
+      [2154, "page", "running", ["find_order: done", "refund: running"]],
+      [34531, "page", "running", ["find_order: done", "refund: done"]],
+      [
+        34534,
+        "page",
+        "running",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ],
+      [
+        35255,
+        "page",
+        "ready",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ]
+    ],
+    "end": 35255
+  },
+  "deploy": {
+    "runs": [
+      ["A", 0, 35, 736],
+      ["A", 1, 745, 1446],
+      ["A", 2, 1450, -1800],
+      ["B", 2, 2049, 2750],
+      ["B", 3, 2760, 3463],
+      ["B", 4, 3468, 4169]
+    ],
+    "marks": [[1800, "A", "app.stop()"], [2760, "bank", "paid", null]],
+    "shows": [
+      [1, "page", "running", []],
+      [743, "page", "running", ["find_order: running"]],
+      [1449, "page", "running", ["find_order: done"]],
+      [2755, "page", "running", ["find_order: done", "refund: running"]],
+      [3468, "page", "running", ["find_order: done", "refund: done"]],
+      [
+        3469,
+        "page",
+        "running",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ],
+      [
+        4178,
+        "page",
+        "ready",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ]
+    ],
+    "end": 4178
+  },
+  "reload": {
+    "runs": [
+      ["A", 0, 140, 838],
+      ["A", 1, 847, 1546],
+      ["A", 2, 1550, 2252],
+      ["A", 3, 2258, 2959],
+      ["A", 4, 2964, 3665]
+    ],
+    "marks": [
+      [1902, "page", "closed", null],
+      [2257, "bank", "paid", null],
+      [2803, "page 2", "opened", null]
+    ],
+    "shows": [
+      [2, "page", "running", []],
+      [845, "page", "running", ["find_order: running"]],
+      [1550, "page", "running", ["find_order: done"]],
+      [2809, "page 2", "running", ["find_order: done", "refund: running"]],
+      [2964, "page 2", "running", ["find_order: done", "refund: done"]],
+      [
+        2965,
+        "page 2",
+        "running",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ],
+      [
+        3681,
+        "page 2",
+        "ready",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ]
+    ],
+    "end": 3681
+  },
+  "approve": {
+    "runs": [
+      ["A", 0, 33, 736],
+      ["A", 1, 751, 1454],
+      ["A", 2, 1464, 2167],
+      ["C", 3, 4623, 5325],
+      ["C", 4, 5337, 6039]
+    ],
+    "marks": [
+      [2685, "A", "kill -9"],
+      [2685, "B", "kill -9"],
+      [3877, "C", "started", null],
+      [4579, "page 2", "decides", null],
+      [4623, "bank", "paid", null]
+    ],
+    "shows": [
+      [2, "page", "running", []],
+      [750, "page", "running", ["find_order: running"]],
+      [1463, "page", "running", ["find_order: done"]],
+      [2174, "page", "running", ["find_order: done", "refund: running"]],
+      [2179, "page", "running", ["find_order: done", "refund: awaiting-approval"]],
+      [2184, "page", "awaiting-approval", ["find_order: done", "refund: awaiting-approval"]],
+      [3895, "page 2", "awaiting-approval", ["find_order: done", "refund: awaiting-approval"]],
+      [4580, "page 2", "running", ["find_order: done", "refund: running"]],
+      [5335, "page 2", "running", ["find_order: done", "refund: done"]],
+      [
+        5338,
+        "page 2",
+        "running",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ],
+      [
+        6059,
+        "page 2",
+        "ready",
+        ["find_order: done", "refund: done", "text: Order 1042 is refunded. You get 39 euros back."]
+      ]
+    ],
+    "end": 6059
+  },
+  "twice": {
+    "runs": [
+      ["A", 0, 19, 720],
+      ["A", 1, 729, 1431],
+      ["A", 2, 1436, 2137],
+      ["A", 3, 2143, 2845],
+      ["A", 4, 2850, 3552]
+    ],
+    "marks": [[14, "A", "hook", false], [219, "B", "hook", true], [2143, "bank", "paid", null]],
+    "shows": [],
+    "end": 3552
+  }
+}

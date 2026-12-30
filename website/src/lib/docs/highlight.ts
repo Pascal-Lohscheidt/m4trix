@@ -8,7 +8,6 @@ import {
 /**
  * Server-side highlighting with Shiki. Both themes are emitted as CSS variables
  * (`--shiki-dark` / `--shiki-light`), so switching `data-mode` needs no JavaScript.
- * Colors follow the site palette in `src/lib/code-themes.ts`.
  */
 
 type Palette = {

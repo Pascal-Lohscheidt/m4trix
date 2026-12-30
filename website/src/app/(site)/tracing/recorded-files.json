@@ -1,0 +1,95 @@
+[
+  {
+    "name": "support / events.json",
+    "lines": [
+      "[",
+      " {",
+      " \"name\": \"chat.user-message\",",
+      " \"time\": \"2026-12-30T17:10:02.127Z\",",
+      "…",
+      " \"text\": \"I am mia@example.com. I paid with 4242 4242 4242 4242 and want my money back.\"",
+      "…",
+      " \"email\": \"mia@example.com\"",
+      "…",
+      " \"customer\": \"Mia Berger\",",
+      " \"email\": \"mia@example.com\",",
+      " \"phone\": \"+49 30 23125 014\","
+    ]
+  },
+  {
+    "name": "support / input.json",
+    "lines": [
+      "{",
+      " \"event\": \"chat.user-message\",",
+      " \"payload\": {",
+      " \"text\": \"I am mia@example.com. I paid with 4242 4242 4242 4242 and want my money back.\""
+    ]
+  },
+  {
+    "name": "model / input.json",
+    "lines": [
+      "{",
+      " \"system\": \"You help customers.\",",
+      " \"messages\": [",
+      " {",
+      "…",
+      " \"content\": \"I am mia@example.com. I paid with 4242 4242 4242 4242 and want my money back.\""
+    ]
+  },
+  {
+    "name": "model / output.json",
+    "lines": [
+      "{",
+      " \"message\": {",
+      " \"role\": \"assistant\",",
+      " \"content\": [",
+      "…",
+      " \"email\": \"mia@example.com\""
+    ]
+  },
+  {
+    "name": "find_customer / input.json",
+    "lines": ["{", " \"email\": \"mia@example.com\"", "}"]
+  },
+  {
+    "name": "find_customer / output.json",
+    "lines": [
+      "{",
+      " \"customer\": \"Mia Berger\",",
+      " \"email\": \"mia@example.com\",",
+      " \"phone\": \"+49 30 23125 014\","
+    ]
+  },
+  {
+    "name": "model / input.json",
+    "lines": [
+      "{",
+      " \"system\": \"You help customers.\",",
+      " \"messages\": [",
+      " {",
+      "…",
+      " \"content\": \"I am mia@example.com. I paid with 4242 4242 4242 4242 and want my money back.\"",
+      "…",
+      " \"email\": \"mia@example.com\"",
+      "…",
+      " \"customer\": \"Mia Berger\",",
+      " \"email\": \"mia@example.com\",",
+      " \"phone\": \"+49 30 23125 014\","
+    ]
+  },
+  {
+    "name": "runs.ndjson",
+    "lines": [
+      "{\"schemaVersion\":1,\"writer\":\"@m4trix/tracing@0.16.0\",\"traceId\":\"020ccaa3-9ddf-4fa1-ba97-",
+      "{\"schemaVersion\":1,\"writer\":\"@m4trix/tracing@0.16.0\",\"traceId\":\"020ccaa3-9ddf-4fa1-ba97-"
+    ]
+  },
+  {
+    "name": "trace.json",
+    "lines": ["{", " \"schemaVersion\": 1,"]
+  },
+  {
+    "name": "model / output.json",
+    "lines": ["{", " \"message\": {"]
+  }
+]

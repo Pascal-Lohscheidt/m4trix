@@ -1,10 +1,10 @@
-import type { PackageId } from '@/lib/packages';
-
 /**
  * Docs information architecture. Page slugs are paths under `content/docs` without the
  * `.mdx` extension; `index` is the docs home. Labels come from each page's frontmatter
  * (`sidebarTitle`, falling back to `title`).
  */
+
+export type PackageId = 'tracing' | 'evals' | 'agents';
 
 export interface DocsGroup {
   group: string;

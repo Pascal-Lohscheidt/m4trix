@@ -1,0 +1,1144 @@
+/*
+ * What the four product pages (home, agents, evals, tracing) share. Everything is below `.site`,
+ * so nothing here reaches the docs. Each page adds its own file and its own accent colour.
+ */
+
+@keyframes site-lit {
+  30% {
+    background: #26415a;
+  }
+}
+
+.site {
+  --bg: #000;
+  --panel: #101010;
+  --panel2: #1b1b1b;
+  --fg: #f5f5f5;
+  --mut: #a3a3a3;
+  --dim: #8a8a8a;
+  --line: rgba(255, 255, 255, 0.1);
+  --line2: rgba(255, 255, 255, 0.2);
+  --good: #34d399;
+  --bad: #ff5d73;
+  /* the accent, the text on it, and the light, the shadow and the dark version of a tile */
+  --acc: #38bdf8;
+  --acc-ink: #00131d;
+  --k1: #b5e9ff;
+  --k2: #14719d;
+  --k3: #0b4a66;
+  /* the two libraries in the charts */
+  --m4: #2a9fd6;
+  --lg: #d9772f;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --pad: max(24px, calc((100vw - 1280px) / 2));
+  --nav: 64px;
+  --sans: var(--font-geist), Arial, sans-serif;
+  --mono: var(--font-geist-mono), monospace;
+
+  width: 100%;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 17px / 27px var(--sans);
+  letter-spacing: -0.008em;
+  text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
+  overflow-x: clip;
+}
+
+.site-evals {
+  --acc: #34d399;
+  --acc-ink: #03150e;
+  --k1: #b0f5d9;
+  --k2: #12754f;
+  --k3: #0d4a34;
+}
+
+.site-tracing {
+  --acc: #a78bfa;
+  --acc-ink: #0e0820;
+  --k1: #ddd0ff;
+  --k2: #5e42ad;
+  --k3: #33276a;
+}
+
+.site ::selection {
+  background: var(--acc);
+  color: var(--acc-ink);
+}
+
+.site button {
+  border: 0;
+  cursor: pointer;
+  text-align: inherit;
+  letter-spacing: inherit;
+}
+
+.site fieldset {
+  min-width: 0;
+}
+
+.site input[type="range"] {
+  margin: 2px;
+}
+
+.site :focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.site main {
+  overflow-x: clip;
+}
+
+.site main > * {
+  scroll-margin-top: var(--nav);
+}
+
+/* Text */
+
+.site h1,
+.site h2 {
+  font-weight: 620;
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+
+.site h1 {
+  font-size: clamp(40px, 6.1vw, 92px);
+}
+
+.site h2 {
+  font-size: clamp(36px, 6vw, 92px);
+}
+
+.site :is(h1, h2) .in {
+  display: block;
+  margin-left: 0.72em;
+}
+
+.site h3 {
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.site .lead {
+  max-width: 34em;
+  font-size: clamp(17px, 1.35vw, 19px);
+  line-height: 1.5;
+  letter-spacing: -0.012em;
+  color: var(--mut);
+  text-wrap: pretty;
+}
+
+.site .lead b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.site .fine {
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--dim);
+}
+
+.site .fine a {
+  color: var(--mut);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line2);
+}
+
+.site .fine a:hover {
+  color: var(--fg);
+}
+
+/* The lines of a heading that rise when it comes into view */
+.site .ln,
+.site .ln > span {
+  display: block;
+}
+
+.site .mono,
+.site .code {
+  font-family: var(--mono);
+  letter-spacing: 0;
+  font-feature-settings: "liga" 0;
+}
+
+.site :is(p, li, h3) > code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+  letter-spacing: 0;
+}
+
+/* Code: the colours come from the tokens in components/site/Code.tsx */
+
+.site .code {
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: pre;
+  tab-size: 2;
+  font-size: 13.5px;
+  line-height: 25px;
+  color: #d5d9e0;
+}
+
+.site .code code {
+  font: inherit;
+}
+
+.site .code .l {
+  display: block;
+  min-width: max-content;
+}
+
+.site .code .k {
+  color: #8b93a1;
+}
+
+.site .code .s {
+  color: color-mix(in oklab, var(--acc) 62%, #fff);
+}
+
+.site .code .c {
+  color: #868e9b;
+}
+
+.site .code .p {
+  color: #7d8592;
+}
+
+.site .code .f {
+  color: #fff;
+}
+
+.site .diffed .l {
+  position: relative;
+  padding-left: 22px;
+}
+
+.site .code .add {
+  background: color-mix(in oklab, var(--good) 15%, transparent);
+}
+
+.site .code .del {
+  background: color-mix(in oklab, var(--bad) 15%, transparent);
+}
+
+.site .code .add::before,
+.site .code .del::before {
+  content: "+";
+  position: absolute;
+  left: 7px;
+  color: var(--good);
+}
+
+.site .code .del::before {
+  content: "−";
+  color: var(--bad);
+}
+
+/* Sections */
+
+.site .sec {
+  padding: clamp(120px, 15vw, 230px) var(--pad) 0;
+}
+
+.site .sec .head {
+  display: block;
+  margin-bottom: clamp(38px, 4.6vw, 66px);
+}
+
+.site .sec .head > :is(.lead, .btn) {
+  margin-top: 26px;
+}
+
+.site .split {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 40px clamp(30px, 5vw, 80px);
+  align-items: center;
+}
+
+.site .split h2 {
+  font-size: clamp(34px, 4.3vw, 62px);
+}
+
+.site .split .head {
+  margin: 0;
+}
+
+.site .panel {
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.site .panel.src {
+  border-radius: 22px;
+  background: #0c0c0c;
+  padding: 28px 30px 32px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.site .src .code {
+  font-size: clamp(12.5px, 1.05vw, 15px);
+  line-height: 1.8;
+}
+
+/* A panel that lies a little crooked until you point at it */
+.site .tilted {
+  transform: rotate(-1.4deg);
+  transition: transform 0.5s var(--ease);
+}
+
+.site .tilted:is(:hover, :focus-within) {
+  transform: none;
+}
+
+.site .gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.site .deck {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+  pointer-events: none;
+}
+
+/* Buttons */
+
+.site .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 22px;
+  border-radius: 11px;
+  background: var(--acc);
+  color: var(--acc-ink);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition:
+    transform 0.2s var(--ease),
+    filter 0.2s;
+}
+
+.site .btn:hover {
+  filter: brightness(1.1);
+}
+
+.site .btn:active {
+  transform: scale(0.97);
+}
+
+.site .btn.g {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line2);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.site .btn.g:hover {
+  background: var(--panel2);
+  filter: none;
+}
+
+/* A command to copy */
+.site .btn.mono {
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.site .btn.mono::after {
+  --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M15 5V4H4v11h1'/%3E%3C/svg%3E");
+  content: "";
+  width: 15px;
+  height: 15px;
+  opacity: 0.6;
+  background: currentColor;
+  mask: var(--ic) center / contain no-repeat;
+}
+
+.site .btn.mono.ok::after {
+  --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5'%3E%3Cpath d='M4 12l5 5L20 6'/%3E%3C/svg%3E");
+  opacity: 1;
+}
+
+.site .btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* A row of buttons of which one is chosen */
+.site .seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.site :is(.seg, .tabs, .zooms) button {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: none;
+  color: var(--mut);
+  font-size: 15.5px;
+}
+
+.site .seg button {
+  letter-spacing: -0.015em;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+
+.site :is(.seg, .tabs, .zooms) button:hover {
+  background: var(--panel2);
+  color: var(--fg);
+}
+
+.site :is(.seg, .tabs, .zooms) button.now {
+  background: var(--fg);
+  color: #000;
+  font-weight: 550;
+}
+
+/* Navigation and footer */
+
+.site .nav {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 28px;
+  height: var(--nav);
+  padding: 0 var(--pad);
+  border-bottom: 1px solid var(--line);
+  background: #000;
+  font-size: 15.5px;
+}
+
+.site .nav .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+
+.site .nav .brand svg {
+  color: #38bdf8;
+}
+
+.site .nav .sw {
+  justify-self: end;
+  display: flex;
+  gap: 28px;
+}
+
+.site .nav .sw a {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  color: var(--mut);
+  letter-spacing: -0.015em;
+  transition:
+    color 0.2s,
+    background 0.2s;
+}
+
+.site .nav .sw a[aria-current] {
+  color: var(--c);
+  font-weight: 500;
+}
+
+.site .nav .r {
+  display: flex;
+  justify-content: flex-end;
+  gap: 28px;
+  color: var(--mut);
+  letter-spacing: -0.015em;
+}
+
+.site .nav :is(.sw a:not([aria-current]), .r a):hover {
+  color: var(--fg);
+}
+
+.site .foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px 32px;
+  padding: 28px var(--pad) 36px;
+  border-top: 1px solid var(--line);
+  color: var(--mut);
+  font-size: 15.5px;
+}
+
+.site .foot div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+}
+
+.site .foot p {
+  line-height: 24px;
+}
+
+.site .foot p a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line2);
+}
+
+.site .foot a:hover {
+  color: var(--fg);
+}
+
+/* Questions and answers */
+
+.site .qa {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  gap: 48px;
+}
+
+.site .qa h2 {
+  position: sticky;
+  top: 100px;
+  align-self: start;
+  font-size: clamp(34px, 4.3vw, 62px);
+}
+
+.site .qa details {
+  border-bottom: 1px solid var(--line);
+}
+
+.site .qa summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 21px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+.site .qa summary:hover {
+  color: var(--acc);
+}
+
+.site summary::-webkit-details-marker {
+  display: none;
+}
+
+.site .qa summary::after {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 5px;
+  background: var(--mut);
+  clip-path: polygon(
+    43% 0,
+    57% 0,
+    57% 43%,
+    100% 43%,
+    100% 57%,
+    57% 57%,
+    57% 100%,
+    43% 100%,
+    43% 57%,
+    0 57%,
+    0 43%,
+    43% 43%
+  );
+  transition: transform 0.35s var(--ease);
+}
+
+.site .qa details[open] summary::after {
+  transform: rotate(45deg);
+}
+
+.site .qa details p {
+  max-width: 760px;
+  padding: 0 60px 26px 0;
+  font-size: 17px;
+  line-height: 27px;
+  color: var(--mut);
+}
+
+/* Right and wrong */
+
+.site .tick {
+  display: inline-block;
+  width: 0.86em;
+  height: 0.86em;
+  background: currentColor;
+  vertical-align: -0.06em;
+  clip-path: polygon(8% 52%, 20% 40%, 40% 60%, 80% 16%, 92% 28%, 40% 84%);
+}
+
+.site .tick.x {
+  clip-path: polygon(
+    18% 6%,
+    50% 38%,
+    82% 6%,
+    94% 18%,
+    62% 50%,
+    94% 82%,
+    82% 94%,
+    50% 62%,
+    18% 94%,
+    6% 82%,
+    38% 50%,
+    6% 18%
+  );
+}
+
+/* Line charts, drawn by lib/site/chart.ts */
+
+.site .chart {
+  position: relative;
+}
+
+.site .chart svg {
+  width: 100%;
+  overflow: visible;
+  touch-action: pan-y;
+}
+
+.site .chart text {
+  font: 400 14.5px var(--sans);
+  letter-spacing: -0.01em;
+  fill: var(--mut);
+}
+
+.site .chart .line-end {
+  font-size: 16px;
+  font-weight: 500;
+  fill: var(--fg);
+}
+
+.site .chart .chart-grid {
+  stroke: rgba(255, 255, 255, 0.09);
+}
+
+.site .chart .cur {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+
+.site .chart .chart-line {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.site .chart-tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: #2a313b;
+  font-size: 15px;
+  line-height: 21px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.site .chart-tip b {
+  font-weight: 500;
+}
+
+.site .chart-tip span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.site .swatch {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+.site .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  line-height: 22px;
+  color: #c9ced6;
+}
+
+.site .legend span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.site .chart .legend {
+  margin-bottom: 12px;
+  font-size: 15px;
+}
+
+.site .chart-x-title {
+  margin-top: 2px;
+  font-size: 14.5px;
+  line-height: 20px;
+  color: var(--mut);
+  text-align: center;
+}
+
+.site .numbers summary {
+  width: max-content;
+  cursor: pointer;
+  list-style: none;
+  font-size: 15.5px;
+  color: var(--mut);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: rgba(255, 255, 255, 0.3);
+}
+
+.site .numbers summary:hover {
+  color: var(--fg);
+}
+
+.site .numbers div {
+  overflow-x: auto;
+}
+
+.site .numbers table {
+  margin-top: 12px;
+  font-size: 15px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.site .numbers :is(th, td) {
+  padding: 5px 22px 5px 0;
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.site .numbers th {
+  color: var(--mut);
+}
+
+.site .numbers :is(th, td):first-child {
+  text-align: left;
+}
+
+/* Tiles: the steps of a run, and the marks of the tools (components/site/Tile.tsx) */
+
+.site .tile {
+  --s: 64px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--s);
+  height: var(--s);
+  border-radius: calc(var(--s) * 0.25);
+  background: #181818;
+  color: #d9d9d9;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 0 calc(var(--s) * 0.022) 0 rgba(255, 255, 255, 0.16),
+    0 calc(var(--s) * 0.085) 0 #0b0b0b,
+    0 calc(var(--s) * 0.085) 0 1px rgba(255, 255, 255, 0.09);
+  transition:
+    background 0.3s,
+    color 0.3s,
+    box-shadow 0.3s;
+}
+
+.site .tile svg {
+  width: 46%;
+  height: 46%;
+}
+
+.site .tile.on {
+  background: var(--acc);
+  color: var(--acc-ink);
+  box-shadow:
+    inset 0 calc(var(--s) * 0.022) 0 var(--k1),
+    0 calc(var(--s) * 0.085) 0 var(--k2);
+}
+
+.site .tile.n {
+  background: var(--k3);
+  color: #a8e0fb;
+  box-shadow:
+    inset 0 calc(var(--s) * 0.022) 0 rgba(255, 255, 255, 0.22),
+    0 calc(var(--s) * 0.085) 0 #04212e;
+}
+
+.site .tile.x {
+  background: #ff5d73;
+  color: #2b0008;
+  box-shadow:
+    inset 0 calc(var(--s) * 0.022) 0 #ffc2ca,
+    0 calc(var(--s) * 0.085) 0 #8f2434;
+}
+
+/* A place where a tile rests. Between two places it flies through `.sky`. */
+.site .dock {
+  --s: 64px;
+  flex: none;
+  width: var(--s);
+  height: var(--s);
+  pointer-events: none;
+}
+
+.site .dock > .tile {
+  --s: inherit;
+  transform: rotate(var(--r, 0deg));
+}
+
+.site .sky {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.site .sky > .tile {
+  --s: 120px;
+  position: absolute;
+  left: -60px;
+  top: -60px;
+  will-change: transform;
+}
+
+/* The first screen of the product pages */
+
+.site .top {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: clamp(22px, 3.4vh, 36px) 40px;
+  padding: clamp(34px, 5.6vh, 60px) var(--pad) 0;
+}
+
+.site .top h1 {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 3;
+  font-size: clamp(44px, min(9vw, 16vh), 142px);
+  line-height: 0.93;
+  letter-spacing: -0.062em;
+  pointer-events: none;
+}
+
+.site .top h1 .in {
+  margin-left: 0.62em;
+}
+
+.site .top .say {
+  position: relative;
+  z-index: 3;
+}
+
+.site .top .btns {
+  display: grid;
+  gap: 8px;
+  max-width: 380px;
+  margin: 24px 0 18px;
+}
+
+.site .top .btns .btn {
+  justify-content: center;
+}
+
+/* A window with code and a tab for each file */
+
+.site .window {
+  max-width: 980px;
+  margin: clamp(60px, 8vw, 120px) auto 0;
+  padding: 14px 14px 26px;
+  border-radius: 22px;
+  background: #0c0c0c;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  transform: rotate(-1.6deg);
+  transition: transform 0.5s var(--ease);
+}
+
+.site .window:is(:hover, :focus-within) {
+  transform: none;
+}
+
+.site .window .bar {
+  display: flex;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.site .window .bar button {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  color: var(--mut);
+  font-size: 15px;
+}
+
+.site .window .bar button.now {
+  background: #1f1f1f;
+  color: var(--fg);
+}
+
+.site .window .code {
+  min-height: 26.5em;
+  padding: 22px 16px 0;
+  font-size: clamp(12px, 1.08vw, 14.5px);
+  line-height: 1.8;
+}
+
+/* The end of each page, with a pile of tiles to throw */
+
+.site .end {
+  position: relative;
+  min-height: clamp(620px, 62vw, 940px);
+  padding: clamp(130px, 17vw, 260px) var(--pad) 0;
+}
+
+.site .end h2 {
+  font-size: clamp(48px, 10.4vw, 160px);
+  line-height: 0.94;
+  letter-spacing: -0.062em;
+}
+
+.site .end :is(h2, .fine) {
+  position: relative;
+  z-index: 1;
+}
+
+.site .end .btns {
+  position: relative;
+  z-index: 3;
+  margin: 36px 0 16px;
+}
+
+.site .end .btn.g:not(:hover) {
+  background: #000;
+}
+
+.site .pile {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.site .pile .tile {
+  position: absolute;
+  left: 0;
+  top: 0;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  will-change: transform;
+}
+
+.site .pile .tile:active {
+  cursor: grabbing;
+}
+
+/* without motion the tiles stand in a row */
+.site .pile.flat {
+  top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  height: auto;
+  padding: 0 var(--pad) 14px;
+}
+
+.site .pile.flat .tile {
+  position: static;
+}
+
+/* A text that is shorter on a phone */
+.site .phone-only {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .site .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1000px) {
+  .site :is(.top, .qa) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .site .top .say {
+    max-width: 560px;
+  }
+}
+
+@media (max-width: 760px) {
+  .site {
+    --pad: 20px;
+    --nav: 58px;
+    font-size: 16px;
+    line-height: 25px;
+  }
+
+  .site .phone-only {
+    display: inline;
+  }
+
+  .site .wide-only {
+    display: none;
+  }
+
+  .site h1 {
+    font-size: clamp(38px, 11.4vw, 56px);
+  }
+
+  .site h2 {
+    font-size: clamp(29px, 9.3vw, 52px);
+  }
+
+  .site :is(h1, h2) .in {
+    margin-left: 0.5em;
+  }
+
+  .site .btn {
+    height: 48px;
+    padding: 0 18px;
+    font-size: 15.5px;
+  }
+
+  .site .nav {
+    gap: 12px;
+    font-size: 15px;
+  }
+
+  .site .nav .brand span,
+  .site .nav .r a + a {
+    display: none;
+  }
+
+  .site .nav .sw {
+    gap: 18px;
+  }
+
+  .site .nav .r {
+    padding-left: 10px;
+    font-size: 15.5px;
+  }
+
+  .site .qa {
+    gap: 20px;
+  }
+
+  .site .qa h2 {
+    position: static;
+  }
+
+  .site .qa summary {
+    padding: 18px 0;
+    font-size: 18px;
+    line-height: 25px;
+  }
+
+  .site .qa details p {
+    padding-right: 0;
+  }
+
+  .site .top {
+    padding-top: 30px;
+  }
+
+  .site .top .say {
+    max-width: none;
+  }
+
+  .site .top h1 {
+    font-size: clamp(40px, 12.6vw, 62px);
+    line-height: 0.96;
+  }
+
+  .site .top h1 .in {
+    margin-left: 0.4em;
+  }
+
+  .site .tilted {
+    transform: none;
+  }
+
+  .site .window {
+    margin-inline: -8px;
+  }
+
+  .site .window .code {
+    padding-inline: 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .site .window .code .l {
+    min-width: 0;
+  }
+
+  .site .end {
+    min-height: 680px;
+  }
+
+  .site .end h2 {
+    font-size: clamp(33px, 10.4vw, 64px);
+  }
+}
+
+@media (max-width: 360px) {
+  .site .btn.mono {
+    gap: 7px;
+    padding: 0 14px;
+    font-size: 10.5px;
+  }
+
+  .site .nav .sw a {
+    font-size: 14.5px;
+  }
+
+  .site .nav .r {
+    display: none;
+  }
+}

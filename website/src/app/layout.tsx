@@ -32,10 +32,10 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
     template: '%s | m4trix',
-    default: 'm4trix tracing: agent tracing without the platform',
+    default: 'm4trix: agents on more than one server',
   },
   description:
-    'Open-source tracing for LangGraph and LangChain. Traces stay in your files or your AWS account, with a local viewer and an MCP server for coding agents.',
+    'An agent orchestrator for distributed, event-based agent loops in TypeScript. Crash recovery, approvals, chats that reconnect, evals and traces are included.',
   openGraph: { siteName: 'm4trix', type: 'website' },
 };
 
@@ -44,7 +44,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-mode="dark"
-      data-pkg="tracing"
+      data-pkg="agents"
       className={clsx('h-full', inter.variable, lexend.variable, jetbrainsMono.variable)}
       suppressHydrationWarning
     >

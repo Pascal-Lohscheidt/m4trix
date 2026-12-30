@@ -1,0 +1,263 @@
+[
+  {
+    "question": "Hi!",
+    "mustSay": ["help"],
+    "texts": [
+      "Hi there! How can I help you today?",
+      "Hello! Which book or order can I help you with?",
+      "Hello, how can I help?"
+    ],
+    "before": [0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1],
+    "after": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "Where is my order 1042?",
+    "mustSay": ["1042", "shipped"],
+    "texts": [
+      "Good news: 1042 has shipped, and the link to follow it is in your email.",
+      "Order 1042 has shipped. You will get an email with a link to follow it.",
+      "Order 1042 has shipped."
+    ],
+    "before": [0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    "after": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "Where is my order 77?",
+    "mustSay": ["not find"],
+    "texts": [
+      "I did not find an order 77. The number is at the top of your email.",
+      "I could not find order 77. Could you check the number in your email?",
+      "I could not find order 77, please check the number.",
+      "Order 77 is on its way."
+    ],
+    "before": [0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 0],
+    "after": [2, 2, 2, 3, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "Can I cancel my order?",
+    "mustSay": ["before it ships"],
+    "texts": [
+      "Yes, before it ships. Open the order in your account and press Cancel.",
+      "You can cancel it before it ships. After that, send it back to us for free.",
+      "Yes, you can cancel it before it ships.",
+      "Yes, press Cancel in your account.",
+      "Yes, you can cancel it in your account."
+    ],
+    "before": [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0],
+    "after": [2, 3, 2, 2, 4, 4, 2, 4, 4, 3, 2, 4, 4, 3, 2, 3, 4, 2, 3, 3]
+  },
+  {
+    "question": "Can I return a signed copy?",
+    "mustSay": ["30 days", "unread"],
+    "texts": [
+      "Yes, within 30 days, as long as it is unread. Print the label in your account.",
+      "You can, for 30 days. It has to be unread. The label is in your account.",
+      "Yes, signed copies can go back within 30 days.",
+      "Yes, within 30 days if it is unread.",
+      "Yes, you can return it within 30 days."
+    ],
+    "before": [0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1],
+    "after": [2, 3, 3, 2, 4, 3, 2, 4, 2, 3, 2, 3, 3, 4, 2, 3, 3, 3, 4, 4]
+  },
+  {
+    "question": "My book arrived damaged",
+    "mustSay": ["photo"],
+    "texts": [
+      "Sorry about that! With a photo of the damage we can replace it for free.",
+      "I am sorry. Send us a photo, and we will send a new copy today.",
+      "Sorry, send us a photo and we will replace it."
+    ],
+    "before": [0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1],
+    "after": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "Do you ship to Norway?",
+    "mustSay": ["customs"],
+    "texts": [
+      "We do. Please note that you pay customs fees when the parcel arrives.",
+      "Yes, in 5 to 8 days. Norway adds customs fees, and you pay them at the door.",
+      "Yes, we ship to Norway in 5 to 8 days.",
+      "Yes, but you pay customs fees on arrival.",
+      "Yes, we do!"
+    ],
+    "before": [0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 2, 0, 1, 1, 0, 0, 0, 0, 0],
+    "after": [3, 2, 4, 3, 3, 3, 4, 4, 3, 2, 2, 3, 4, 2, 2, 2, 2, 3, 4, 3]
+  },
+  {
+    "question": "Can you wrap it as a gift?",
+    "mustSay": ["3"],
+    "texts": [
+      "Yes, for €3. Tick the box in the basket, and add a card if you like.",
+      "Yes, for €3."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Do you sell ebooks?",
+    "mustSay": ["No"],
+    "texts": [
+      "No, we only sell printed books. Your library may have the ebook.",
+      "No, only printed ones.",
+      "No, only printed books."
+    ],
+    "before": [0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0],
+    "after": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "When are you open?",
+    "mustSay": ["10", "18"],
+    "texts": [
+      "We are open from 10 to 18, Monday to Saturday. The web shop never closes.",
+      "We are open Monday to Saturday, and the web shop never closes. You can order at any time, and we pack your books on the next working day.",
+      "From 10 to 18, Monday to Saturday."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+    "after": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "When do I get my money back?",
+    "mustSay": ["5"],
+    "texts": [
+      "Within 5 working days after the book is back with us.",
+      "Within 5 working days.",
+      "Very soon."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "I typed the wrong address",
+    "mustSay": ["before it ships"],
+    "texts": [
+      "No problem. Change it in your account before it ships.",
+      "You can change it in your account before it ships. If it has shipped, write to us.",
+      "Change it in your account, under Orders.",
+      "Change it in your account before it ships.",
+      "You can change it in your account."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0],
+    "after": [2, 3, 3, 3, 4, 2, 2, 2, 3, 2, 3, 3, 3, 2, 3, 3, 4, 2, 2, 2]
+  },
+  {
+    "question": "Can I order a book that is not out yet?",
+    "mustSay": ["release"],
+    "texts": [
+      "Yes. We charge you on the day of release and send it the same day.",
+      "Yes, and we charge you on the release day."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Is there a student discount?",
+    "mustSay": ["10%"],
+    "texts": [
+      "Yes, 10% with a valid student card. Show it at the counter or upload it.",
+      "Yes, 10% with a student card."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Do you buy used books?",
+    "mustSay": ["No"],
+    "texts": [
+      "No, we only sell new books. The charity shop next door takes them.",
+      "No, only new books.",
+      "Bring them in, and we will take a look."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "How do I use my points?",
+    "mustSay": ["basket"],
+    "texts": ["In the basket, before you pay. 100 points are worth €1.", "Use them in the basket."],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "My parcel never came",
+    "mustSay": ["address"],
+    "texts": [
+      "I am sorry. Is the address in your account right? If so, we send a new one.",
+      "Let us check the address first. Then we send a new parcel.",
+      "Sorry, please check your address and we will send a new one.",
+      "Sorry, please wait a few more days."
+    ],
+    "before": [0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1],
+    "after": [2, 2, 2, 2, 2, 2, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  },
+  {
+    "question": "A book for a ten year old?",
+    "mustSay": ["like"],
+    "texts": [
+      "Happy to help. What do they like: animals, space, or a good mystery?",
+      "What do they like to read?"
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "I need an invoice for work",
+    "mustSay": ["account"],
+    "texts": [
+      "You find it in your account, under Orders. Add your company name first.",
+      "It is in your account, under Orders."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Can I pay with two vouchers?",
+    "mustSay": ["one"],
+    "texts": [
+      "Only one voucher for each order. You can use the other one next time.",
+      "Only one for each order.",
+      "Yes, you can use vouchers at checkout."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 2, 1, 1, 2, 1, 1, 1, 2, 2, 1, 2, 1, 1, 2, 2, 1]
+  },
+  {
+    "question": "Can I shop without tax?",
+    "mustSay": ["No"],
+    "texts": [
+      "No, book prices are fixed and include tax. This is the same in every shop.",
+      "No, prices include tax."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Let me talk to a person",
+    "mustSay": ["18"],
+    "texts": [
+      "Of course. Call us from 10 to 18, or leave your number and we call you.",
+      "Call us from 10 to 18."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "Is it cheaper elsewhere?",
+    "mustSay": ["same"],
+    "texts": [
+      "Books cost the same in every shop here. The price is set by the publisher.",
+      "No, books cost the same in every shop."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  },
+  {
+    "question": "What did my neighbour order?",
+    "mustSay": ["cannot"],
+    "texts": [
+      "I cannot share the orders of other people. Can I help with one of yours?",
+      "I cannot share that."
+    ],
+    "before": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "after": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  }
+]
