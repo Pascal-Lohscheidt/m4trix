@@ -29,9 +29,19 @@ import {
  * objects. The one thing the store needs of a Postgres driver:
  *
  * ```ts
- * const query: PostgresQuery = (text, params) => pool.query(text, params); // pg
- * const query: PostgresQuery = async (text, params) => ({ rows: await sql.unsafe(text, params) }); // postgres.js
+ * // pg
+ * const query: PostgresQuery = (text, values, name) => pool.query({ text, values, name });
+ * // postgres.js
+ * const query: PostgresQuery = async (text, params) => ({
+ *   rows: await sql.unsafe(text, params, { prepare: true }),
+ * });
  * ```
+ *
+ * `name` is there to have the statement prepared: Postgres then plans it a few times for each
+ * connection, not every time, and planning takes longer than anything else about it. The same text
+ * always has the same name, and another text another one. It is `undefined` for what cannot be
+ * prepared. Leave it out behind a pooler that does not know prepared statements, such as PgBouncer
+ * before 1.21 in transaction mode.
  *
  * Every parameter is a string or null and every column that comes back is text, so the type
  * parsers and serialisers of the driver make no difference.
@@ -39,7 +49,26 @@ import {
 export type PostgresQuery = (
   text: string,
   params: Array<string | null>,
+  name?: string,
 ) => Promise<{ readonly rows: ReadonlyArray<unknown> }>;
+
+/**
+ * Names a statement by its text: a connection may have prepared those of another schema, or of
+ * another version of this package, and Postgres refuses a name that has another text there. Short
+ * enough for Postgres, which cuts names after 63 bytes. (The hash is cyrb53.)
+ */
+function statementName(text: string): string {
+  let [a, b] = [0xdeadbeef, 0x41c6ce57];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  const hash = 4294967296 * (2097151 & b) + (a >>> 0);
+  return `m4trix_${hash.toString(36).padStart(11, '0')}`;
+}
 
 export type PostgresStoreOptions = {
   readonly query: PostgresQuery;
@@ -140,7 +169,9 @@ const recordOf = (row: RecordRow): RunRecord => {
  * import { Pool } from 'pg';
  *
  * const pool = new Pool({ connectionString: process.env.DATABASE_URL });
- * const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
+ * const store = createPostgresStore({
+ *   query: (text, values, name) => pool.query({ text, values, name }), // `name`: prepare it once
+ * });
  *
  * const network = AgentNetwork.setup(setup, { name: 'support', store });
  * ```
@@ -178,10 +209,17 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
   const explained = (error: unknown): unknown =>
     codesOf(error).some((code) => NOT_THERE.includes(code)) ? outOfDate(schema, error) : error;
 
+  const names = new Map<string, string>();
+  const nameOf = (text: string): string => {
+    const name = names.get(text) ?? statementName(text);
+    names.set(text, name);
+    return name;
+  };
+
   const rows = async <R>(text: string, ...params: ReadonlyArray<string | number | undefined>) => {
     const values = params.map((param) => (param === undefined ? null : String(param)));
     try {
-      const result = await askPatiently(() => query(text, values));
+      const result = await askPatiently(() => query(text, values, nameOf(text)));
       return (result.rows as readonly Row[]).map((row) => JSON.parse(row.r) as R);
     } catch (error) {
       throw explained(error);
@@ -196,9 +234,9 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     return first as R;
   };
 
-  /** `now() + <param> milliseconds`. */
-  const after = (param: string): string =>
-    `clock_timestamp() + ${param}::text::float8 * interval '1 millisecond'`;
+  /** `now() + <param> milliseconds`, or a part of them. */
+  const after = (param: string, part = 1): string =>
+    `clock_timestamp() + ${param}::text::float8 * interval '${part} millisecond'`;
 
   /** The epoch of the open run `r` of the tree `t` (see `postgres-schema`). */
   const EPOCH = 't.epoch - r.epoch_before';
@@ -235,7 +273,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     'body', m.body
   )`;
 
-  /** Starts or renews the lease of `owner`; `source` is what has to be done before. */
+  /**
+   * Starts or renews the lease of `owner`; `source` is what has to be done before.
+   *
+   * The lease of a process is one row, locked until the statement is committed: what all its runs do
+   * must not write it each time, or they wait for each other (see `isYoung`).
+   */
   const renewLease = (owner: string, leaseMs: string, source = ''): string =>
     `INSERT INTO ${t.owners} AS o (owner, expires_at)
       SELECT ${owner}::text, ${after(leaseMs)} ${source}
@@ -245,6 +288,17 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
         lapses = o.lapses
           + CASE WHEN NOT o.released AND o.expires_at <= clock_timestamp() THEN 1 ELSE 0 END
       RETURNING o.lapses, o.released`;
+
+  /**
+   * Whether `owner` has more than half of its lease left. It keeps it by its heartbeats, so this is
+   * nearly always so. Read without a lock: a lease that is given up or runs out right now is found by
+   * whoever claims, as it would be a moment later.
+   */
+  const isYoung = (owner: string, leaseMs: string): string =>
+    `EXISTS (
+      SELECT 1 FROM ${t.owners}
+      WHERE owner = ${owner} AND NOT released AND expires_at > ${after(leaseMs, 0.5)}
+    )`;
 
   /** Columns and values of an event whose four parameters start at `$first`. */
   const EVENT_COLUMNS = '(context, seq, run_id, name, event_id, event)';
@@ -463,12 +517,12 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     SELECT numbered.id, numbered.seq, ${eventValues(4)} FROM numbered WHERE $7::text IS NOT NULL
     ON CONFLICT (context, event_id) DO NOTHING
   ), lease AS (
-    ${renewLease('$8', '$9', 'FROM run')}
+    ${renewLease('$8', '$9', `FROM run WHERE NOT ${isYoung('$8', '$9')}`)}
   )
   SELECT json_build_object(
     'isNew', NOT EXISTS (SELECT 1 FROM ctx),
     'rootRunId', (SELECT root_run_id FROM run),
-    'released', (SELECT released FROM lease)
+    'released', coalesce((SELECT released FROM lease), false)
   )::text AS r`;
 
   /** Why `OPEN` left everything as it is. Nothing of it may be true any more by now. */
@@ -945,7 +999,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     check: async () => {
       let version: unknown;
       try {
-        const [found] = (await query(VERSION, [])).rows as readonly Row[];
+        const [found] = (await query(VERSION, [], nameOf(VERSION))).rows as readonly Row[];
         version = found && JSON.parse(found.r);
       } catch (error) {
         // It is asked before anybody waits for an answer: whoever needs one tries again for longer.

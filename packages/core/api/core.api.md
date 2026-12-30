@@ -2104,7 +2104,7 @@ export class PositionNotFoundError extends Error {
 }
 
 // @public
-export type PostgresQuery = (text: string, params: Array<string | null>) => Promise<{
+export type PostgresQuery = (text: string, params: Array<string | null>, name?: string) => Promise<{
     readonly rows: ReadonlyArray<unknown>;
 }>;
 

@@ -185,8 +185,10 @@ export interface RunLedger {
   readonly durable: boolean;
 
   /**
-   * Starts a run: records it, appends its start event to the conversation and renews the owner's
-   * lease, in one step; or does nothing at all and says why (see `OpenRunResult`). Of any number
+   * Starts a run: records it, appends its start event to the conversation and sees to the owner's
+   * lease, in one step; or does nothing at all and says why (see `OpenRunResult`). At least half of
+   * `leaseMs` is left of the lease then: it may stay as it is while that is so, as a store may hold
+   * up all runs of a process by writing the same lease for each. Of any number
    * of simultaneous calls that exclude each other (same idempotency key, same run id, exclusive
    * runs of one conversation) exactly one gets `opened`.
    *

@@ -253,6 +253,19 @@ describe('whether a run is still of this process', () => {
     expect(ownership.isHeld(first)).toBe(true);
   });
 
+  it('is asked once half of the lease is over since it began, as the ledger may leave that much', async () => {
+    const { ownership, open, heartbeat } = create();
+    const run = await open('a');
+    standStill(15 * SECOND - 1);
+    expect(ownership.isHeld(run)).toBe(true);
+    standStill(1);
+    expect(await ownership.isHeld(run)).toBe(true);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+    // An answer to that says it for the whole lease.
+    standStill(30 * SECOND - 1);
+    expect(ownership.isHeld(run)).toBe(true);
+  });
+
   it('is not so when another process has the run', async () => {
     const { ownership, open, takeOver, lost } = create();
     const run = await open('a');

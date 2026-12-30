@@ -22,7 +22,9 @@ const pool = new Pool({
 });
 pool.on('error', console.error); // pg reports lost idle connections here; without a listener they end the process
 
-const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
+const store = createPostgresStore({
+  query: (text, values, name) => pool.query({ text, values, name }), // `name`: prepare it once
+});
 
 const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
@@ -45,23 +47,26 @@ const sql = postgres(process.env.DATABASE_URL!, {
 });
 
 const store = createPostgresStore({
-  query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
+  query: async (text, params) => ({ rows: await sql.unsafe(text, params, { prepare: true }) }),
 });
 
 const network = AgentNetwork.setup(setup, { store, name: 'support' });
 ```
 
-`sql.unsafe` is the name postgres.js gives to a statement passed as text. The store never puts values into the text: they always go through `params`.
+`sql.unsafe` is the name postgres.js gives to a statement passed as text. The store never puts values into the text: they always go through `params`. Do not leave out `prepare`: see [Prepared statements](#prepared-statements).
 
 ## Set up with Drizzle or Prisma
 
 Drizzle has the client of your driver as `$client`:
 
 ```ts
-const store = createPostgresStore({ query: (text, params) => db.$client.query(text, params) }); // drizzle-orm/node-postgres
+// drizzle-orm/node-postgres
+const store = createPostgresStore({
+  query: (text, values, name) => db.$client.query({ text, values, name }),
+});
 ```
 
-With `drizzle-orm/postgres-js` it is `query: async (text, params) => ({ rows: await db.$client.unsafe(text, params) })`.
+With `drizzle-orm/postgres-js` it is `query: async (text, params) => ({ rows: await db.$client.unsafe(text, params, { prepare: true }) })`.
 
 The client of Prisma works too, in version 6 and 7:
 
@@ -77,12 +82,21 @@ The [timeouts](#timeouts) are those of your driver. Prisma 7 takes them with its
 
 ## Any other driver
 
-`query(text, params)` has to run one statement with `$1`, `$2`, … as its parameters and resolve with `{ rows }`, the rows as objects.
+`query(text, params, name)` has to run one statement with `$1`, `$2`, … as its parameters and resolve with `{ rows }`, the rows as objects. `name` is for [prepared statements](#prepared-statements), and you may ignore it.
 
 - Every parameter is a string or `null`, and every column that comes back is text, so the type settings of your driver make no difference.
 - Every statement stands on its own. The store needs no session and opens no transaction, so a pool shared with the rest of your application works.
 - Reject when a statement fails. The network then tries to store the event again; an event that had arrived after all is not stored twice.
 - Keep the isolation level at `READ COMMITTED`, the default of Postgres. With a stricter one nothing gets lost, but statements that meet fail with a serialization error.
+
+## Prepared statements
+
+Postgres plans a statement before it runs it. The store sends few different statements, but large ones, and planning such a one takes longer than running it. A prepared statement is planned only a few times for each connection, and then Postgres keeps the plan. This takes most of the work off your database, so set it up as in the examples above:
+
+- **`pg`** prepares a statement that has a `name`. The store gives you one: the same text always has the same name.
+- **postgres.js** does it with `{ prepare: true }`, and needs no name.
+
+**Behind a pooler in transaction mode,** each statement may get another connection. The pooler has to know prepared statements then: PgBouncer does from version 1.21 on, with `max_prepared_statements` above 0. If yours does not, leave out `name`, or `prepare`. All else works the same.
 
 ## Timeouts
 

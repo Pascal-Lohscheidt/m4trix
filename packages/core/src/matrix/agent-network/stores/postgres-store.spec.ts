@@ -533,6 +533,62 @@ describe('createPostgresStore on PGlite', () => {
     );
   });
 
+  describe('the lease of a process that opens runs', () => {
+    const leaseOf = async (table: string) => {
+      const { rows } = await db.query<{ version: string; left: number }>(
+        `SELECT xmin::text AS version, extract(epoch FROM expires_at - now())::float8 AS left
+         FROM ${table}`,
+      );
+      return rows[0] as { version: string; left: number };
+    };
+
+    // All runs of a process would wait for each other there: it is one row.
+    it('is not written again while more than half of it is left', async () => {
+      const { store, table } = await freshStore();
+      await store.runs.open(input());
+      const { version } = await leaseOf(table('owners'));
+
+      const { status, run } = await store.runs.open(input());
+
+      expect([status, run.claimable]).toEqual(['opened', false]);
+      expect((await leaseOf(table('owners'))).version).toBe(version);
+    });
+
+    it('is renewed when less is left', async () => {
+      const { store, table } = await freshStore();
+      await store.runs.open(input());
+      await db.exec(`UPDATE ${table('owners')} SET expires_at = now() + interval '29 seconds'`);
+
+      await store.runs.open(input());
+
+      expect((await leaseOf(table('owners'))).left).toBeGreaterThan(50);
+    });
+  });
+
+  it('names each statement, so that a driver can have it prepared', async () => {
+    const sent: Array<{ text: string; name: string | undefined }> = [];
+    const { store } = await freshStore((text, params, name) => {
+      sent.push({ text, name });
+      return query(text, params, name);
+    });
+    for (let i = 0; i < 2; i++) {
+      const { run } = await store.runs.open(input());
+      await store.append(run.key, makeEvent(run.key, run.runId, 'a'), run);
+      await store.readContext(run.key);
+      await store.runs.close(run);
+    }
+    const [migration, ...statements] = sent;
+
+    // It runs once, and `DO` cannot be prepared.
+    expect(migration).toEqual({ text: expect.stringMatching(/^DO /), name: undefined });
+    const texts = new Set(statements.map(({ text }) => text));
+    expect(texts.size).toBe(5);
+    // One name for each text, whatever the version and the schema: a connection may see several.
+    expect(new Set(statements.map(({ name }) => name)).size).toBe(5);
+    expect(new Set(statements.map(({ text, name }) => `${name} ${text}`)).size).toBe(5);
+    for (const { name } of statements) expect(name).toMatch(/^m4trix_[0-9a-z]{8,40}$/);
+  });
+
   it('needs nothing of a driver: one statement at a time, text in and text out', async () => {
     const sent: Array<{ text: string; params: Array<string | null> }> = [];
     const answered: unknown[] = [];
@@ -582,6 +638,11 @@ describe('createPostgresStore on PGlite', () => {
       expectTypeOf(store.check).returns.toEqualTypeOf<Promise<void>>();
       expectTypeOf(store.migrate).returns.toEqualTypeOf<Promise<void>>();
       expectTypeOf(store.purge).returns.toEqualTypeOf<Promise<number>>();
+      expectTypeOf<PostgresQuery>().parameters.toEqualTypeOf<
+        [text: string, params: Array<string | null>, name?: string]
+      >();
+      // What does without a parameter may leave it out.
+      expectTypeOf(async (_text: string) => ({ rows: [] })).toExtend<PostgresQuery>();
       expectTypeOf<PostgresStoreOptions['schema']>().toEqualTypeOf<string | undefined>();
       expectTypeOf(postgresStoreSchema).returns.toEqualTypeOf<string>();
     });
@@ -610,6 +671,15 @@ describe.skipIf(!SERVER)('createPostgresStore on TEST_POSTGRES_URL', () => {
   });
 
   runStoreContract({ describe, it, expect }, () => createPostgresStore({ query, schema }));
+
+  describe('with prepared statements', () => {
+    const prepared: PostgresQuery = async (text, params) => ({
+      rows: await sql.unsafe(text, params, { prepare: true }),
+    });
+    runStoreContract({ describe, it, expect }, () =>
+      createPostgresStore({ query: prepared, schema }),
+    );
+  });
 
   it('of many processes that start one run each in a conversation one gets through', async () => {
     const stores = Array.from({ length: 10 }, () => createPostgresStore({ query, schema }));

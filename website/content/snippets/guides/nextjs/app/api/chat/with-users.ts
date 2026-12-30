@@ -4,7 +4,7 @@ import { userOf } from '@/lib/session'; // your sign-in
 import { support } from '@/lib/support';
 
 const store = createPostgresStore({
-  query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
+  query: async (text, params) => ({ rows: await sql.unsafe(text, params, { prepare: true }) }),
 });
 const network = LoopAgent.network(support, { store, name: 'support' });
 

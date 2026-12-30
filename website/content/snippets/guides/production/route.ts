@@ -1,12 +1,18 @@
 import { inspect } from 'node:util';
 import { anthropic } from '@ai-sdk/anthropic';
-import { aiSdkModel, type ChatModel, chatEndpoint, createPostgresStore, LoopAgent } from '@m4trix/core';
+import {
+  aiSdkModel,
+  type ChatModel,
+  chatEndpoint,
+  createPostgresStore,
+  LoopAgent,
+} from '@m4trix/core';
 import {
   FsPayloadStoreAdapter,
   FsStructureStoreAdapter,
-  toM4trixTracer,
   Tracer,
   TraceStore,
+  toM4trixTracer,
 } from '@m4trix/tracing';
 import { OtlpHttpExporter, withOtlpExport } from '@m4trix/tracing/otel';
 import { jsonSchema, streamText } from 'ai';
@@ -22,7 +28,7 @@ const sql = postgres(process.env.DATABASE_URL ?? '', {
   backoff: 1,
 });
 const store = createPostgresStore({
-  query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
+  query: async (text, params) => ({ rows: await sql.unsafe(text, params, { prepare: true }) }),
 });
 
 /** Dollars that a user has spent in the last 24 hours. */

@@ -29,7 +29,7 @@ function start(env: Env) {
     backoff: 1,
   });
   const store = createPostgresStore({
-    query: async (text, params) => ({ rows: await sql.unsafe(text, params) }),
+    query: async (text, params) => ({ rows: await sql.unsafe(text, params, { prepare: true }) }),
   });
   return LoopAgent.network(support, { store, name: 'support' }).start();
 }

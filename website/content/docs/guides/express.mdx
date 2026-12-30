@@ -21,7 +21,9 @@ import { pool } from './db'; // your pool of pg
 import { userOf } from './session'; // your sign-in
 import { support } from './support'; // your loop agent
 
-const store = createPostgresStore({ query: (text, params) => pool.query(text, params) });
+const store = createPostgresStore({
+  query: (text, values, name) => pool.query({ text, values, name }),
+});
 const app = await LoopAgent.network(support, { store, name: 'support' }).start();
 
 const chat = chatEndpoint(app, {

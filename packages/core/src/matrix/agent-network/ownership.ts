@@ -342,9 +342,9 @@ export function createOwnership(options: OwnershipOptions): Ownership {
   /* ─── Being sure of a run ─── */
 
   /** By the clock of the system: others stand still while the computer is asleep. */
-  const isYoung = (at: number): boolean => {
+  const isYoung = (at: number, forMs = leaseMs): boolean => {
     const age = Date.now() - at;
-    return age >= 0 && age < leaseMs;
+    return age >= 0 && age < forMs;
   };
   /** The sign of life that is on its way for those who wait for it. */
   let asking: Promise<void> | undefined;
@@ -352,7 +352,9 @@ export function createOwnership(options: OwnershipOptions): Ownership {
     const entry = find(run);
     const isThere = (): boolean =>
       entry !== undefined && find(run) === entry && !entry.isClosing && !entry.end && !hasLetGo;
-    const isSure = (): boolean => isYoung(aliveAt) || isYoung(entry?.openedAt as number);
+    // The ledger may leave half of the lease to a run that it opens (see `RunLedger.open`).
+    const isSure = (): boolean =>
+      isYoung(aliveAt) || isYoung(entry?.openedAt as number, leaseMs / 2);
     if (!ledger.durable || (isThere() && isSure())) return true;
     return (async () => {
       while (isThere()) {
