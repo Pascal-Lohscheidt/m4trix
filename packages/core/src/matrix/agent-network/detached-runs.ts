@@ -15,6 +15,7 @@ import { ConversationDeletedError } from './run-errors.js';
 import { type ChildStartedPayload, RunLifecycleEvent, type RunOutcome } from './run-lifecycle.js';
 import type { CheckedRun } from './run-starter.js';
 import { createNames } from './step-names.js';
+import type { KeptClaims } from './stored-principal.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 
 /**
@@ -151,6 +152,8 @@ export type EndedRun = {
   /** The name of the event it began with. */
   readonly event: string;
   readonly principal: Principal | undefined;
+  /** What is stored of it besides its id. */
+  readonly kept: KeptClaims | undefined;
   readonly outcome: RunOutcome;
   readonly answer: Envelope | undefined;
   /** The run it was begun in may still have to say that there is this one: see `isIntroduced`. */
@@ -201,7 +204,7 @@ export function reportEnd(
   ended: EndedRun,
 ): Effect.Effect<'told' | 'left' | 'untold'> {
   const { internals, begin } = own;
-  const { meta, principal, outcome, answer } = ended;
+  const { meta, principal, kept, outcome, answer } = ended;
   if (!internals.isListenedTo(RunLifecycleEvent.childEnded, origin.tasks)) {
     return Effect.succeed('told');
   }
@@ -227,7 +230,7 @@ export function reportEnd(
     namesOf(channels),
     internals.publishFromRun(channels, report, () => {}),
     {
-      ...(principal && { principal }),
+      ...(principal && { principal, kept }),
       ...{ whenBusy: 'steer', isIdMade: true, idempotencyKey: id, begun },
     },
   ).pipe(

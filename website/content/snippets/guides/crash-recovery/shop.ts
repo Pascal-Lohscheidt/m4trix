@@ -56,6 +56,19 @@ export const app = await network.start({
 });
 // #endregion start
 
+// #region keep
+export const teamApp = await network.start({
+  recovery: {
+    keep: ({ userId }) => ({ userId }), // stored with the run
+    principal: async (id, { kept }) => {
+      if (!kept) return { id }; // began before there was a `keep`
+      const userId = String(kept.userId);
+      return { id, userId, roles: await rolesOf(userId) };
+    },
+  },
+});
+// #endregion keep
+
 // #region tool
 import { Tool } from '@m4trix/core';
 

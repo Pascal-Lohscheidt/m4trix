@@ -6,15 +6,15 @@ import type { RunRecord } from './stores/run-ledger.js';
 export type Tree = readonly RunRecord[];
 
 /** What fails is tried again after a second, and then after twice as long each time, up to that. */
-const FIRST_WAIT_MS = 1_000;
-const LONGEST_WAIT_MS = 30_000;
+export const FIRST_WAIT_MS = 1_000;
+export const LONGEST_WAIT_MS = 30_000;
 /** For how long, before the runs are given up. */
-const PATIENCE_MS = 5 * 60_000;
+export const PATIENCE_MS = 5 * 60_000;
 /**
  * How much of that one try can take up. A computer may have been asleep meanwhile, and that says
  * nothing about the runs.
  */
-const LONGEST_TRY_MS = 10_000;
+export const LONGEST_TRY_MS = 10_000;
 
 /**
  * Tries to carry on trees of runs until that works. Each of them is on its own: one that fails, or

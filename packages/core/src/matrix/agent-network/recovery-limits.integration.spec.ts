@@ -26,6 +26,7 @@ import {
   waitUntil,
 } from './recovery.spec-helper.js';
 import type { NetworkStartOptions } from './running-network.js';
+import type { StoredPrincipal } from './stored-principal.js';
 import type { StoredEvent } from './stores/agent-network-store.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import { createInMemoryNetworkStore } from './stores/inmemory-network-store.js';
@@ -117,11 +118,11 @@ describe('the principal of a run that is carried on', () => {
   };
 
   it('is what `recovery.principal` makes of its id', async () => {
-    const principal = vi.fn(async (id: string) => ({ id, plan: 'pro' }));
+    const principal = vi.fn(async (id: string, _: StoredPrincipal) => ({ id, plan: 'pro' }));
     const { servers, seen } = await start({ principal });
     await untilOver(servers, 'r', contextId, 'ada');
     expect(seen).toEqual([ada]);
-    expect(principal.mock.calls).toEqual([['ada']]);
+    expect(principal.mock.calls).toEqual([['ada', { kept: undefined, runId: 'r', contextId }]]);
   });
 
   it('is only its id without that', async () => {

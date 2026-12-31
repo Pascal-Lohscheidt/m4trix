@@ -126,10 +126,11 @@ import {
   type RunStart,
   stopWaiting,
 } from './run-records.js';
-import { createRunStarter, type PrincipalOf, type RunStarter } from './run-starter.js';
+import { createRunStarter, type RunStarter } from './run-starter.js';
 import { createRunStreams } from './run-streams.js';
 import { superviseRun } from './run-supervisor.js';
 import { createSentStarts, startRequestOf } from './sent-starts.js';
+import type { KeepClaims, PrincipalOf } from './stored-principal.js';
 import { createSkipReporter } from './skipped-events.js';
 import { createPlaneSteering, createSteerer, offerIn, type Steerer } from './steering.js';
 import { STORE_RETRY_BASE, STORE_WRITE_ATTEMPTS } from './store-attempts.js';
@@ -1747,6 +1748,9 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         endAtStart: (why) => {
           run.endsAtStart.push(why);
         },
+        setPrincipal: (principal) => {
+          if (run.owner) run.owner.principal = principal;
+        },
         listen: (listener, options) => {
           const told = options?.children ? run.treeListeners : run.listeners;
           told.add(listener);
@@ -2023,7 +2027,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
         const run = runs.record(meta.runId);
         run.begunAs = begun;
         run.parent = begun?.parent;
-        run.owner = { principalId: principal?.id, principal };
+        run.owner = { principalId: principal?.id, principal, kept: claim.kept };
         run.contextId = meta.contextId;
         run.limits = resolveRunLimits(run.limits, limits);
         run.maxDuration = timeouts.maxDuration;
@@ -2096,6 +2100,7 @@ export const createEventPlane = (options: CreateEventPlaneOptions): Effect.Effec
           runDataOf({
             event,
             principalId: principal?.id,
+            kept: claim.kept,
             until,
             limits: run.limits,
             timeouts,
@@ -2295,6 +2300,7 @@ export type RunOptions = {
   timeouts?: RunTimeouts;
   /** See `createRunStarter`. */
   principalOf?: PrincipalOf | undefined;
+  keep?: KeepClaims | undefined;
 };
 
 /** A plane whose agents are started, and what starts runs on it. */
@@ -2330,6 +2336,7 @@ export const startAgents = (
       timeouts: options?.timeouts ?? {},
       tracer,
       principalOf: options?.principalOf,
+      keep: options?.keep,
     });
 
     for (const reg of network.getAgentRegistrations().values()) {

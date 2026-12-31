@@ -57,7 +57,8 @@ import {
   RunLifecycleEvent,
   type RunOutcome,
 } from './run-lifecycle.js';
-import type { ClaimedRun, PrincipalOf, RunStarter } from './run-starter.js';
+import type { ClaimedRun, RunStarter } from './run-starter.js';
+import type { KeepClaims, KeptClaims, PrincipalOf, StoredPrincipal } from './stored-principal.js';
 import type { AgentNetworkStore, StoredEvent } from './stores/agent-network-store.js';
 import { lateAnswerTo } from './stores/bounded-store.js';
 import {
@@ -75,14 +76,29 @@ import { createTreeAttempts, type Tree } from './tree-attempts.js';
  */
 export type RecoveryOptions = {
   /**
-   * Makes the principal of a run from its id: that is all that is stored of it. Without it, agents
-   * and tools get `{ id }`, without the claims that you gave the run. `undefined`: there is no such
-   * principal any more, and the run fails with the kind `abandoned`.
+   * What to store of the principal of a run besides its `id`, for `principal` below. Default: nothing.
+   * Needed when the claims are not the same for all runs with that `id`: a team shares a chat, or a
+   * user has several roles and picks one.
+   *
+   * Return an object of plain JSON. For anything else the run does not start. Keep who it is, not what
+   * they may do, and no tokens: the store has it for as long as the run. Runs that agents begin have
+   * what was kept for the run they are begun in. It is not asked for runs of `network.expose(…)`, which
+   * has no `recovery`.
+   */
+  readonly keep?: (principal: Principal) => KeptClaims | undefined;
+  /**
+   * Makes the principal of a run that another process has begun, or was sent the event of
+   * (`whenBusy: 'steer'`). The store only has its `id`, and what `keep` returned: `kept`. Look up what
+   * they may do now. Without this function, agents and tools get `{ ...kept, id }`. `undefined`: there
+   * is no such principal any more, and the run fails with the kind `abandoned`.
    *
    * It has 10 seconds. When it takes longer, or throws, it is asked again for 5 minutes, and then the
    * run fails with the kind `abandoned`, too. The runs of other principals do not wait for that.
    */
-  readonly principal?: (id: string) => Principal | undefined | Promise<Principal | undefined>;
+  readonly principal?: (
+    id: string,
+    stored: StoredPrincipal,
+  ) => Principal | undefined | Promise<Principal | undefined>;
   /** How often it looks for such runs. Default: five times in a `lease`, at least every 2 seconds. */
   readonly poll?: Duration.Input;
   /**
@@ -98,6 +114,7 @@ export type RecoveryOptions = {
 
 type Settings = {
   readonly principal: PrincipalOf;
+  readonly keep: KeepClaims | undefined;
   readonly pollMs: number | undefined;
   readonly maxCrashes: number;
 };
@@ -115,12 +132,16 @@ export function pickRecovery(
 ): Settings | undefined {
   if (recovery === false) return undefined;
   const {
-    principal = (id: string) => ({ id }),
+    principal = (id: string, { kept }: StoredPrincipal) => ({ ...kept, id }),
+    keep,
     poll,
     maxCrashes = DEFAULT_CRASHES,
   } = recovery ?? {};
   if (typeof principal !== 'function') {
     throw new Error(`${where}: recovery.principal must be a function that takes the id of one`);
+  }
+  if (keep !== undefined && typeof keep !== 'function') {
+    throw new Error(`${where}: recovery.keep must be a function that takes a principal`);
   }
   if (!Number.isInteger(maxCrashes) || maxCrashes < 1) {
     throw new Error(
@@ -128,14 +149,15 @@ export function pickRecovery(
     );
   }
   const pollMs = poll === undefined ? undefined : someMillisOf(poll, `${where}: recovery.poll`);
-  return { principal: checked(principal), pollMs, maxCrashes };
+  return { principal: checked(principal), keep, pollMs, maxCrashes };
 }
 
 /** Rejects when `find` gives something else than the principal it is asked for, or nothing in time. */
 const checked =
   (find: NonNullable<RecoveryOptions['principal']>): PrincipalOf =>
-  async (id) => {
-    const principal = await inTime(Promise.resolve(find(id)), PRINCIPAL_MS, 'recovery.principal');
+  async (id, stored) => {
+    const asked = Promise.resolve(find(id, stored));
+    const principal = await inTime(asked, PRINCIPAL_MS, 'recovery.principal');
     if (principal === undefined) return undefined;
     assertPrincipal(principal, 'recovery.principal');
     if (principal.id === id) return principal;
@@ -222,9 +244,14 @@ export function createRecovery(own: {
   const read = async (tree: Tree, known: Known, isRead: () => void): Promise<Found[]> => {
     const ids = new Set(tree.map(({ runId }) => runId));
     const principals = new Map<string, Promise<Principal | undefined>>();
-    const principalOf = (id: string): Promise<Principal | undefined> => {
-      const known = principals.get(id) ?? settings.principal(id);
-      principals.set(id, known);
+    /** Runs with the same one ask for it once, as the first of them: that is the outermost. */
+    const principalOf = async ({ key, runId, data }: RunRecord): Promise<Principal | undefined> => {
+      const { principalId, kept } = data as RunData;
+      if (principalId === undefined) return undefined;
+      const name = JSON.stringify([principalId, kept]);
+      const stored = { kept, runId, contextId: key.contextId };
+      const known = principals.get(name) ?? settings.principal(principalId, stored);
+      principals.set(name, known);
       return known;
     };
     const reading = Promise.all(
@@ -261,12 +288,7 @@ export function createRecovery(own: {
         isRead();
         return runs;
       }),
-      Promise.all(
-        tree.map(({ data }) => {
-          const { principalId } = data as RunData;
-          return principalId === undefined ? undefined : principalOf(principalId);
-        }),
-      ),
+      Promise.all(tree.map(principalOf)),
     ]);
     return runs.map((run, i) => ({ ...run, principal: found[i] }));
   };

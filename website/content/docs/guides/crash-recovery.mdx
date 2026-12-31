@@ -19,8 +19,23 @@ When a server dies in the middle of a run, another one carries the run on. An ag
 1. **Take a store that several processes share,** such as [Postgres](postgres-store.md), and give all of them the same `name`.
 2. **Start the network** with `network.start()`, on two servers or more. A single server carries on its own runs once it is up again.
 3. **Pass `recovery.principal`** when your agents read more than the `id` of the [principal](auth-multitenant.md). The store has only the id. Without this function, agents get `{ id }` after a crash, without roles and the like. Return `undefined` for a user that does not exist any more: then the run fails.
+4. **Pass `recovery.keep`** when the `id` alone does not say who it was, see [below](#keep-who-it-was).
 
 There is nothing to turn on. All options are in the [reference](../api-reference/running-network.md#recovery).
+
+### Keep who it was
+
+The `id` of a principal says whose conversation it is. When several people [share a chat](auth-multitenant.md#several-people-in-one-chat), it is the id of their team, and the store does not know who of them began the run. `keep` says what to store besides the `id`, and `principal` gets it back as `kept`:
+
+<Snippet file="guides/crash-recovery/shop.ts" region="keep" title="app.ts" />
+
+- **Keep who it is, not what they may do.** The run may go on much later, so look up the rights again in `principal`. And keep no tokens: what `keep` returns is in the store for as long as the run.
+- **Return an object of plain JSON,** or `undefined` for nothing. For anything else the run does not start.
+- **Without `principal`,** agents get `{ ...kept, id }`.
+- **`kept` is `undefined`** for runs that began before you had a `keep`, and where it returned nothing.
+- **Runs that agents begin** have what was kept for the run they are begun in.
+
+`principal` is also asked when no server has crashed: a message that is sent with [`whenBusy: 'steer'`](../api-reference/running-network.md#when-the-conversation-is-busy) may begin its run on another server than the one it was sent to. When it joins a run instead, the principal of that run counts, not the one of whoever wrote the message.
 
 ## What happens after a crash
 

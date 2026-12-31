@@ -40,6 +40,7 @@ export type {
 export { createInMemoryTransport, type EventTransport } from './agent-network/event-transport.js';
 export type { EventHistory, HistoryScope, StoredEventOf } from './agent-network/history.js';
 export type { RecoveryOptions } from './agent-network/recovery.js';
+export type { KeptClaims, StoredPrincipal } from './agent-network/stored-principal.js';
 export {
   AskFailedError,
   type AskFn,

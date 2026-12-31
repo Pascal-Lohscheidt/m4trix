@@ -369,6 +369,7 @@ function check(
       prepare: (envelope) => internals.payloads.prepareEmit(envelope, attached),
       within,
       isDetached,
+      kept: parent.run.owner?.kept,
     },
   });
 }

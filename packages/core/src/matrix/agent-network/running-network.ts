@@ -78,7 +78,10 @@ export type NetworkStartOptions<TDeps extends LayerDef = never> = ([TDeps] exten
    *
    * ```ts
    * const app = await network.start({
-   *   recovery: { principal: async (id) => ({ id, claims: await loadClaims(id) }) },
+   *   recovery: {
+   *     keep: ({ userId }) => ({ userId }),
+   *     principal: async (id, { kept }) => ({ id, ...(await loadUser(kept?.userId)) }),
+   *   },
    * });
    * ```
    */
@@ -328,7 +331,7 @@ export function startNetwork<TDeps extends LayerDef>(
     });
     const starter = yield* startAgents(anyNetwork, plane, {
       ...{ networkTracer, layers, timeouts },
-      ...(recovering && { principalOf: recovering.principal }),
+      ...(recovering && { principalOf: recovering.principal, keep: recovering.keep }),
     }).pipe(Scope.provide(scope), Effect.provideContext(context));
     const { runs } = store;
     const recovery =

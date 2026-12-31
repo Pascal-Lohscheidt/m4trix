@@ -21,6 +21,7 @@ import {
   waitUntil,
 } from './recovery.spec-helper.js';
 import { runElsewhere } from './run-control.js';
+import type { StoredPrincipal } from './stored-principal.js';
 import type { AgentNetworkStore } from './stores/agent-network-store.js';
 import { connectionTo } from './stores/connection.spec-helper.js';
 import type { OpenRun } from './stores/run-ledger.js';
@@ -563,11 +564,13 @@ describe('a detached run whose process is killed', () => {
     }
 
     it('is told of for the principal that `recovery.principal` makes of the id', async () => {
-      const principal = vi.fn(async (id: string) => ({ id, plan: 'pro' }));
+      const principal = vi.fn(async (id: string, _: StoredPrincipal) => ({ id, plan: 'pro' }));
       const { seen, log } = await openAfter(principal);
       expect(await log()).toEqual([...started, 'child.ended', 'run.completed']);
       expect(seen).toEqual([ada]);
-      expect(principal.mock.calls).toEqual([['ada']]);
+      expect(principal.mock.calls).toEqual([
+        ['ada', { kept: undefined, runId: expect.any(String), contextId: 'yard' }],
+      ]);
     });
 
     it('is told of once `recovery.principal` works again', async () => {

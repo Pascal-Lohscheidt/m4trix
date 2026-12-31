@@ -43,6 +43,7 @@ Give all of them the same principal, for example their team. Then nothing that i
 - **The name is a part of the text,** so the page shows it, and the model knows who is speaking. `auth` refuses a message that begins with another name. A user can still write any name further down in the text, so do not let a tool rely on it.
 - **Decisions go into a table of your own.** A page that lost its connection sends its decision again, so keep the first one for each `toolCallId`.
 - **Tools get the team as their `principal`.** What one person may do and another may not, check in `auth`: [only some may decide](loop-agent.md#ask-before-a-tool-runs).
+- **After a crash** another server only knows the id of the team. If your tools need to know who began the run, [keep it](crash-recovery.md#keep-who-it-was).
 - **Show at once what the others write** with [`follow: true`](loop-agent.md#what-happens-elsewhere).
 
 ## Use the claims

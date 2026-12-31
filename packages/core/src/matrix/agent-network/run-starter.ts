@@ -52,6 +52,7 @@ import {
   stopElsewhere,
 } from './run-handle.js';
 import {
+  abandonedOutcome,
   isReservedEventName,
   outcomeError,
   outcomeTraceStatus,
@@ -66,6 +67,14 @@ import { recordRun } from './run-log.js';
 import type { RunHandle, RunTimeouts, StartRunOptions } from './run-options.js';
 import type { RunRefusal } from './run-records.js';
 import { type FirstRun, joinRun, ledgerKeyOf } from './start-once.js';
+import {
+  askForPrincipal,
+  type KeepClaims,
+  type KeptClaims,
+  keptOf,
+  type PrincipalOf,
+  type StoredPrincipal,
+} from './stored-principal.js';
 import { type BusyPolicy, pickWhenBusy, policyFor } from './when-busy.js';
 import { listensTo } from './wiring.js';
 
@@ -97,6 +106,8 @@ type StartRequest = {
     readonly within: AbortSignal | undefined;
     /** It is no part of that one. */
     readonly isDetached: boolean;
+    /** What is stored of the principal, which is the same for both. */
+    readonly kept: KeptClaims | undefined;
   };
 };
 
@@ -112,6 +123,8 @@ export type CheckedRun = {
   /** See `StartRequest`. */
   readonly to: ReadonlyArray<ConfiguredChannel>;
   readonly principal: Principal | undefined;
+  /** What the store is to keep of it besides its id. */
+  readonly kept?: KeptClaims | undefined;
   readonly limits: RunLimitOptions;
   readonly timeouts: RunTimeouts;
   readonly until: AwaitedEvents | undefined;
@@ -249,9 +262,6 @@ const MOST_WAITS = 6;
 /** What each network has logged that no agent listens to: `expose()` starts a plane per request. */
 const unheardIn = new WeakMap<AgentNetwork, Set<string>>();
 
-/** Finds the principal with an id, for what is known only from the store. `undefined`: it is gone. */
-export type PrincipalOf = (id: string) => Promise<Principal | undefined>;
-
 /** The starter of `plane`, for as long as the current scope lives. */
 export const createRunStarter = (own: {
   readonly network: AgentNetwork;
@@ -261,9 +271,12 @@ export const createRunStarter = (own: {
   readonly tracer: NetworkTracer;
   /** Default: gives `{ id }`. */
   readonly principalOf?: PrincipalOf | undefined;
+  /** What the store is to keep of the principals of runs. Default: their ids alone. */
+  readonly keep?: KeepClaims | undefined;
 }): Effect.Effect<RunStarter, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { network, plane, principalOf = async (id: string) => ({ id }) } = own;
+    const { network, plane, keep } = own;
+    const principalOf: PrincipalOf = own.principalOf ?? (async (id) => ({ id }));
     const main = network.getMainChannel();
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -371,6 +384,7 @@ export const createRunStarter = (own: {
             ? plane.publish(channel.name, start)
             : internalsOf(plane).publishFromRun(channel ? [channel] : to, start, () => {}),
         principal,
+        kept: begunBy ? begunBy.kept : keptOf(keep, principal),
         limits,
         timeouts,
         until,
@@ -444,6 +458,7 @@ export const createRunStarter = (own: {
       const run = claimRun(plane, {
         meta,
         principal,
+        kept: checked.kept,
         event,
         channels: checked.channels,
         policy: checked.policy,
@@ -536,6 +551,7 @@ export const createRunStarter = (own: {
           report(origin, {
             meta,
             principal,
+            kept: checked.kept,
             event: event.name,
             outcome: ended,
             answer: answerNow(),
@@ -614,6 +630,7 @@ export const createRunStarter = (own: {
         channels: [],
         to: [],
         principal,
+        kept: data.kept,
         ...settingsIn(data),
         until: undefined,
         untilNames: data.until && new Set(data.until),
@@ -690,16 +707,16 @@ export const createRunStarter = (own: {
     let hasFailed = false;
     const findPrincipal = async (
       id: string,
-      { runId }: RunMeta,
+      stored: StoredPrincipal,
     ): Promise<Principal | undefined> => {
       try {
-        const principal = await principalOf(id);
+        const principal = await principalOf(id, stored);
         hasFailed = false;
         return principal;
       } catch (error) {
         if (!hasFailed) {
           internalsOf(plane).logger.error(
-            `[m4trix] could not tell that the detached run ${runId} is over, trying again: ` +
+            `[m4trix] could not tell that the detached run ${stored.runId} is over, trying again: ` +
               'recovery.principal has failed:',
             error,
           );
@@ -711,7 +728,7 @@ export const createRunStarter = (own: {
 
     const tellEnd: RunStarter['tellEnd'] = (owed) => {
       const { run: meta, result, data } = owed;
-      const { origin, start, principalId, until = [] } = data;
+      const { origin, start, principalId, kept, until = [] } = data;
       if (!origin) return;
       const { reports, logger } = internalsOf(plane);
       if (isClosed) {
@@ -730,7 +747,9 @@ export const createRunStarter = (own: {
       };
       const tell = async (): Promise<void> => {
         const principal =
-          principalId === undefined ? undefined : await findPrincipal(principalId, meta);
+          principalId === undefined
+            ? undefined
+            : await findPrincipal(principalId, { kept, ...meta });
         if (principalId !== undefined && !principal) {
           warnOfUntold(logger, meta, outcome, origin, 'its principal is not known any more');
           untold.delete(meta.runId);
@@ -743,7 +762,8 @@ export const createRunStarter = (own: {
           reports.leave(meta.runId);
           return;
         }
-        report(origin, { meta, event: start.name, principal, outcome, answer, mayBeUnknown: true });
+        const event = start.name;
+        report(origin, { meta, event, principal, kept, outcome, answer, mayBeUnknown: true });
       };
       // Without the ledger knowing of it, another process tells it by now.
       tell().catch(() => tellLater(meta.runId, () => tellEnd(owed)));
@@ -763,9 +783,38 @@ export const createRunStarter = (own: {
       return Effect.succeed(false);
     };
 
+    /**
+     * Asks the app for the principal of a run that has just begun with an event of another process, and
+     * gives it to the run. When there is no such principal any more, the run fails, as it does in
+     * recovery: its agents must not work for somebody who is gone, nor without the claims.
+     */
+    const fillInPrincipal = async (
+      run: TrackedRun,
+      id: string,
+      stored: StoredPrincipal,
+    ): Promise<undefined> => {
+      const { runId, contextId } = stored;
+      const found = await askForPrincipal(() => principalOf(id, stored), {
+        isOver: () => run.outcome() !== undefined,
+        over: Effect.runPromise(run.awaitEnd),
+        onFailed: (error) =>
+          internalsOf(plane).logger.error(
+            `[m4trix] could not begin run ${runId} yet, trying again: recovery.principal has failed:`,
+            error,
+          ),
+      });
+      if (!found) return;
+      const { principal, why = 'its principal is not known any more' } = found;
+      if (principal) run.setPrincipal(principal);
+      else await Effect.runPromise(plane.endRun({ runId, contextId }, abandonedOutcome(why)));
+    };
+
     const begin: BeginRun = (event, channels, publish, settings) =>
       Effect.suspend(() => {
         const { runId, contextId, principalId } = event.meta;
+        const { principal, isFromElsewhere = false } = settings;
+        // What comes of another run, or of another process, has what was kept there.
+        const isFirst = !settings.begun && !isFromElsewhere;
         try {
           const checked: CheckedRun = {
             meta: { runId, contextId },
@@ -773,8 +822,8 @@ export const createRunStarter = (own: {
             channels,
             to: [],
             publish,
-            principal:
-              settings.principal ?? (principalId === undefined ? undefined : { id: principalId }),
+            principal: principal ?? (principalId === undefined ? undefined : { id: principalId }),
+            kept: isFirst ? keptOf(keep, principal) : settings.kept,
             limits: settings.limits ?? {},
             timeouts: { ...own.timeouts, ...settings.timeouts },
             until: undefined,
@@ -792,6 +841,10 @@ export const createRunStarter = (own: {
             isUnattended: true,
           };
           const { run, carryOut, delivered } = claim(checked, settings.begun);
+          if (isFromElsewhere && principalId !== undefined && own.principalOf) {
+            const stored = { kept: checked.kept, runId, contextId };
+            run.endAtStart(() => fillInPrincipal(run, principalId, stored));
+          }
           fork(carryOut);
           // Another process has the event then, or the next one has it.
           const isElsewhere = (): boolean =>

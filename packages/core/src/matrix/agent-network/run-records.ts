@@ -19,6 +19,7 @@ import type { ResolvedRunLimits, RunOutcome, RunQueuedEnvelope } from './run-lif
 import type { RunPlace } from './run-places.js';
 import type { Spending } from './spent.js';
 import type { Steerer } from './steering.js';
+import type { KeptClaims } from './stored-principal.js';
 
 /**
  * How many ended runs a plane remembers after releasing their state, so that late events for
@@ -223,6 +224,8 @@ export type RunOwner = {
   readonly principalId: string | undefined;
   /** The full principal when the run was claimed with one (`claimRun`), e.g. from `auth`. */
   principal: Principal | undefined;
+  /** What is stored of it besides its id. The runs that are begun in this one have the same. */
+  readonly kept?: KeptClaims | undefined;
 };
 
 /** The runs a plane has seen: those going on, and the most recently ended ones. */

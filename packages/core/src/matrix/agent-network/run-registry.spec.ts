@@ -35,6 +35,7 @@ function runOn(plane = newPlane(), runId = 'r', principalId?: string): RunningRu
     returnAnswer: () => {},
     behind: () => undefined,
     hold: () => () => {},
+    setPrincipal: () => {},
     endAtStart: () => {},
     awaitAnswer: () => () => {},
     supervise: () => Effect.void,

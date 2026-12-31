@@ -151,6 +151,7 @@ export function createSentStarts(own: {
     };
     const beginning = beginRun(start.event, channels, publish, {
       ...settingsIn(data),
+      ...{ kept: data.kept, isFromElsewhere: true },
       whenBusy: 'steer',
       copy: { decided, assertWanted },
       ...(until.length > 0 && { until: new Set(until) }),

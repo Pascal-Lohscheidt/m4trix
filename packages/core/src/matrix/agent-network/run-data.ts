@@ -11,6 +11,7 @@ import {
   type RunOutcome,
 } from './run-lifecycle.js';
 import type { RunTimeouts } from './run-options.js';
+import type { KeptClaims } from './stored-principal.js';
 
 /**
  * What the record of a run says of it, in the ledger of the store: `data` from its start on, `result`
@@ -28,6 +29,8 @@ export type RunData = {
   readonly start: { readonly eventId: string; readonly name: string };
   /** Whose run it is; absent for an anonymous one. */
   readonly principalId?: string;
+  /** What `recovery.keep` wants to have of that principal besides. Absent when that is nothing. */
+  readonly kept?: KeptClaims;
   /** Names of the events that complete it, besides the network's own (`endsOn`). */
   readonly until?: readonly string[];
   readonly limits: { readonly [Name in keyof ResolvedRunLimits]: Limit };
@@ -124,6 +127,7 @@ export const needsReader = (data: unknown): boolean =>
 type RunFacts = {
   readonly event: Envelope;
   readonly principalId: string | undefined;
+  readonly kept?: KeptClaims | undefined;
   readonly until: Iterable<string> | undefined;
   readonly limits: ResolvedRunLimits;
   readonly timeouts: RunTimeouts;
@@ -169,7 +173,7 @@ export function settingsIn({ limits, timeouts }: RunData): {
 }
 
 export function runDataOf(run: RunFacts): RunData {
-  const { event, principalId, until, limits, timeouts, begun, agents } = run;
+  const { event, principalId, kept, until, limits, timeouts, begun, agents } = run;
   const { origin, trace, isAwaited, publishesTo, tasks } = begun ?? {};
   const begunBy = trace?.parent;
   const { eventId, causationId } = event.meta;
@@ -178,6 +182,7 @@ export function runDataOf(run: RunFacts): RunData {
     version: 1,
     start: { eventId: eventId as string, name: event.name },
     ...(principalId !== undefined && { principalId }),
+    ...(kept && { kept }),
     ...(until && { until: [...until] }),
     limits: {
       maxDepth: limitOf(limits.maxDepth),

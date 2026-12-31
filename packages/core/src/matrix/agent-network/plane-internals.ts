@@ -40,6 +40,7 @@ import type { Conversation, RunRegistry } from './run-registry.js';
 import type { RunStreams } from './run-streams.js';
 import type { RunElsewhere } from './runs-elsewhere.js';
 import type { PlaneSteering, Steerer } from './steering.js';
+import type { KeptClaims } from './stored-principal.js';
 import type { AgentNetworkStoreKey, StoredEvent } from './stores/agent-network-store.js';
 import type { RunRecord as LedgerRecord } from './stores/run-ledger.js';
 import type { BusyPolicy, WhenBusy } from './when-busy.js';
@@ -282,6 +283,8 @@ export type RunClaim = {
   readonly channels: readonly ChannelName[];
   /** Whose run it is; anonymous without one. */
   readonly principal: Principal | undefined;
+  /** What the store is to keep of it besides its id. */
+  readonly kept?: KeptClaims | undefined;
   /** Its limits, over those of the plane. */
   readonly limits: RunLimitOptions;
   readonly timeouts: RunTimeouts;
@@ -325,6 +328,13 @@ export type ResumedRun = {
 export type RunSettings = {
   /** The full principal; without it the run has the one its first event names. */
   readonly principal?: Principal;
+  /** What is kept of the principal, for a run that comes of another one, or of another process. */
+  readonly kept?: KeptClaims | undefined;
+  /**
+   * The event is from another process: all that is known of the principal is its id and `kept`. The
+   * app is asked for the rest when the run begins (`recovery.principal`), before any agent gets it.
+   */
+  readonly isFromElsewhere?: boolean;
   readonly limits?: RunLimitOptions;
   readonly timeouts?: RunTimeouts;
   /** Told when the run begins and ends. */
@@ -442,6 +452,8 @@ export type TrackedRun = {
    * it. So what somebody has sent stays in the conversation, which `cancel` takes back.
    */
   readonly endAtStart: (why: ReasonAtStart) => void;
+  /** Gives the run its principal, of which only the id was known. No agent may have its event yet. */
+  readonly setPrincipal: (principal: Principal) => void;
   /**
    * Tells `listener` about every event of the run from now on, on any channel, up to its run-end
    * event, with `children` also those of the runs begun in it, and in those: in the order they are

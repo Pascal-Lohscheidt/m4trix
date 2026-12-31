@@ -133,6 +133,7 @@ function createPlaces(
       returnAnswer: () => {},
       behind: () => undefined,
       hold: () => () => {},
+      setPrincipal: () => {},
       awaitAnswer: () => () => {},
       supervise: () => Effect.void,
     };
