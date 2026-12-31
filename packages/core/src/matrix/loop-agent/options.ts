@@ -7,6 +7,7 @@ import type { ChatModel, ModelAssistantMessage, ModelRequest } from '../model/ch
 import type { ModelRetryOptions } from '../model/retry.js';
 import type { Principal } from '../principal.js';
 import type { AnyToolDefinition, ToolDeps, ToolSchema } from '../tool.js';
+import type { ToolContent } from '../tool-result.js';
 import type { ToolSource } from '../tool-source.js';
 import type { BackgroundTools } from './background.js';
 
@@ -52,7 +53,15 @@ export type LoopFinishedToolCall = LoopToolCall & {
 };
 
 /** The result of a tool call as the model gets it: JSON. With `isError`, `output` says what failed. */
-export type LoopToolResult = { readonly output: unknown; readonly isError?: boolean };
+export type LoopToolResult = {
+  readonly output: unknown;
+  readonly isError?: boolean;
+  /**
+   * What the model gets in place of `output`, when the tool returned a `Tool.result`: texts and
+   * files. Not with `isError`, nor for a task in the background.
+   */
+  readonly content?: ToolContent;
+};
 
 /** What `beforeTool` may say about a call. Nothing: it may run. */
 export type LoopToolDecision =
@@ -112,7 +121,10 @@ export type LoopAgentHooks<TLayers = Readonly<Record<string, unknown>>> = {
   ) => MaybePromise<LoopToolDecision | Nothing>;
   /**
    * Gets the result of a tool before it is stored, or before code gets it that called the tool.
-   * Return a changed one to replace it.
+   * Return a changed one to replace it: all of it, so one without `content` has none.
+   *
+   * When there is `content`, that is what the model reads, and `output` is not. So look at both. After
+   * `{ ...result, output }` the model still gets the `content` as it was.
    *
    * Everyone who may read the chat gets the results. Take out here what is not for them. A trace has
    * what the tool returned. The message of an error that a tool threw is for the model: a page gets a

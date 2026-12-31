@@ -41,6 +41,22 @@ export const ChatFile = S.Struct({
   filename: S.optional(S.String),
 });
 
+/** What a tool has shown the model in place of its output: see `Tool.result`. */
+export const ToolContent = S.Array(
+  S.Union([
+    S.Struct({ type: S.Literal('text'), text: S.String }),
+    S.Struct({
+      type: S.Literal('file'),
+      mediaType: S.String,
+      filename: S.optional(S.String),
+      /** Base64. Not there where the file was left out, as in the events that a page gets. */
+      data: S.optional(S.String),
+      /** How many bytes it has: told where `data` is not. */
+      size: S.optional(S.Number),
+    }),
+  ]),
+);
+
 /** Why a turn ended before the model was done. */
 export const Stopped = S.Literals(['max-steps', 'cancelled', 'length', 'content-filter']);
 
@@ -49,7 +65,8 @@ const tokens = S.optional(S.Number);
 
 /**
  * What the provider refused to take any more of the conversation before this answer: what the model
- * had thought, or also the files of earlier messages. `modelMessages` leaves it out from then on.
+ * had thought, or also the files of earlier messages and tool calls. `modelMessages` leaves it out from
+ * then on.
  */
 export const LeftOut = S.Literals(['reasoning', 'files']);
 
@@ -162,6 +179,11 @@ export const ToolFinished = AgentNetworkEvent.of(
     toolCallId: S.String,
     toolName: S.String,
     output: S.Unknown,
+    /**
+     * What the model gets in place of `output`: texts and files, as `executeForModel` returns them. A
+     * client is told what files there are, but does not get them, unless its endpoint has `toolFiles`.
+     */
+    content: S.optional(ToolContent),
     isError: S.optional(S.Boolean),
     errorName,
     /** It needed an approval, and the user wrote something else before anybody was asked. */

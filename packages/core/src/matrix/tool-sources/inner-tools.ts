@@ -2,6 +2,7 @@ import { Result } from 'effect';
 import { outerRunOf } from '../agent-network/place.js';
 import { mergeDependencyLayers } from '../dependency-layer.js';
 import { wireCodecOf } from '../json-codec.js';
+import type { ModelToolContent } from '../model/chat-model.js';
 import { sharedMap } from '../shared-map.js';
 import { isTagged } from '../tagged.js';
 import {
@@ -66,7 +67,8 @@ export const listedTools = (
   );
 
 /**
- * Runs one of the inner tools and gives its output as JSON. Rejects with an error whose message a
+ * Runs one of the inner tools and gives its output as JSON; with what the model is shown of it, as a
+ * `Tool.result`, when the tool only passes the call on. Rejects with an error whose message a
  * model can act on, and with the reason of the signal when the call is cancelled.
  */
 export type CallInnerTool = (
@@ -75,12 +77,12 @@ export type CallInnerTool = (
   options: InnerCallOptions,
 ) => Promise<unknown>;
 
-/** The same for a tool that was found by its name. */
+/** The same for a tool that was found by its name, with what a model would be shown of it. */
 export type RunInnerTool = (
   tool: BoundTool,
   input: unknown,
   options: InnerCallOptions,
-) => Promise<unknown>;
+) => Promise<{ readonly output: unknown; readonly content?: ModelToolContent }>;
 
 type InnerCallOptions = ToolExecuteOptions & {
   readonly toolCallId: string;
@@ -100,15 +102,18 @@ const runInnerTool: RunInnerTool = async (tool, input, options) => {
   if (!result.ok) throw errorOf(result.error);
   // An output may be a Date or a class, and hold a secret as `Redacted`.
   const json = wireCodecOf(tool.schema.output).encode(result.output);
-  return Result.isSuccess(json) ? json.success : result.output;
+  return { ...result, output: Result.isSuccess(json) ? json.success : result.output };
 };
 
+/** `isPassedOn`: what comes of a call goes to the model as it is, and not to code. */
 const callerOf =
-  (tools: ReadonlyMap<string, BoundTool>, run: RunInnerTool): CallInnerTool =>
+  (tools: ReadonlyMap<string, BoundTool>, run: RunInnerTool, isPassedOn: boolean): CallInnerTool =>
   async (name, input, options) => {
     const tool = tools.get(name);
     if (!tool) throw asAnswer(new Error(`There is no tool ${JSON.stringify(name)}`));
-    return JSON.parse(JSON.stringify(await run(tool, input, options)) ?? 'null');
+    const { output, content } = await run(tool, input, options);
+    const json = JSON.parse(JSON.stringify(output) ?? 'null');
+    return content && isPassedOn ? Tool.result({ output: json, content }) : json;
   };
 
 /** The call that a call of a tool passes on. */
@@ -187,7 +192,7 @@ export function toolOverTools(options: {
         return tool && { tool, input: inner.input };
       };
       const runWith = (run: RunInnerTool): BoundTool => {
-        const inner: Inner = { call: callerOf(bound, run), passedOn };
+        const inner: Inner = { call: callerOf(bound, run, passesOn !== undefined), passedOn };
         // What the others do counts, not that this one waits for them.
         const runOfItsOwn = bindOptions.run && outerRunOf(bindOptions.run);
         return definition.bind({ ...bindOptions, run: runOfItsOwn, layers: inner as never });

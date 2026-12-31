@@ -21,7 +21,7 @@ import { LONGEST_TIMER, toMillis } from './duration.js';
 import { linkOf, madeFrom } from './invocation-link.js';
 import type { ItemArgs, ItemsIn } from './item-args.js';
 import { decodeWire, jsonCodecOf } from './json-codec.js';
-import type { ModelMessage } from './model/chat-model.js';
+import type { ModelMessage, ModelToolContent } from './model/chat-model.js';
 import { createOnce, type OnceFn } from './once.js';
 import { createPausableTimer } from './pausable-timer.js';
 import type { Principal } from './principal.js';
@@ -47,6 +47,13 @@ import {
   toAnthropicTools,
   toOpenAITools,
 } from './tool-formatters.js';
+import {
+  modelContentOf,
+  partsOfReturn,
+  type ToolContent,
+  ToolResult,
+  type ToolReturn,
+} from './tool-result.js';
 import type { ToolSource, ToolSourceContext } from './tool-source.js';
 import {
   givenJsonSchema,
@@ -164,10 +171,13 @@ export type ToolRunControls = {
 
 type ToolExecuteFn<TInput, TOutput, TLayers, TEmits extends EventDef> = (
   ctx: ToolExecutionContext<TInput, TLayers, TEmits>,
-) => TOutput | Promise<TOutput>;
+) => ToolReturn<TOutput> | Promise<ToolReturn<TOutput>>;
 
 /** The output of a tool: the declared one, or what its function returns where none is declared. */
 type OutputOf<TDeclared, TReturned> = unknown extends TDeclared ? TReturned : TDeclared;
+
+/** What came of a call: the output, checked, and what the model gets to see in place of it. */
+type Returned<TOutput> = { readonly output: TOutput; readonly content?: ModelToolContent };
 
 /** What a `needsApproval` function may go by, besides the input of the call. */
 export type ToolApprovalContext<TLayers> = Pick<
@@ -273,6 +283,8 @@ export type BoundTool<TInput = unknown, TOutput = unknown> = {
    *
    * Wait for it, or handle its rejection: nobody else tells you of a failure. One that nobody
    * handles does not end the process, as the calls that an agent leaves open reject with its run.
+   *
+   * Of a `Tool.result` it gives the `output`. What the model is shown is in `executeForModel`.
    */
   execute(input: unknown, options?: ToolExecuteOptions): Promise<TOutput>;
   /**
@@ -909,6 +921,41 @@ export class Tool<
   }
 
   /**
+   * A result that the model gets to see in another form than your code: with an image, a PDF or
+   * another file. Return it from the function of a tool.
+   *
+   * ```ts
+   * const screenshot = Tool.of({ name: 'screenshot', description: 'Takes a picture of a page' })
+   *   .input(S.Struct({ url: S.String }))
+   *   .output(S.Struct({ width: S.Number, height: S.Number }))
+   *   .define(async ({ input }) => {
+   *     const { png, width, height } = await takeScreenshot(input.url);
+   *     return Tool.result({
+   *       output: { width, height },
+   *       content: [
+   *         { type: 'text', text: `${width} × ${height}` },
+   *         { type: 'file', mediaType: 'image/png', data: png },
+   *       ],
+   *     });
+   *   });
+   * ```
+   *
+   * - `output` is what `execute()` gives, what `.output()` checks, and what traces show.
+   * - `content` is what the model reads, in this order. It does not get `output` then, so put into a
+   *   text what it has to know of that. With an empty `content` it gets `output`.
+   * - The files are stored with the chat. A page is told their type and size, not what is in them.
+   *
+   * `LoopAgent` does the rest, with a model that takes files in the results of tools. In a loop of
+   * your own, `executeForModel` has the `content`: pass it on in the `ModelToolResult`.
+   */
+  static result<TOutput>(result: {
+    readonly output: TOutput;
+    readonly content: ToolContent;
+  }): ToolResult<TOutput> {
+    return new ToolResult(result.output, result.content);
+  }
+
+  /**
    * What the tool takes: an Effect schema of an object, such as `S.Struct({ city: S.String })`. Models
    * are told about it, and every call is checked. For a JSON Schema, also one that `z.toJSONSchema`
    * makes, there is {@link Tool.fromJsonSchema}.
@@ -1154,13 +1201,13 @@ export class Tool<
           callOptions: ToolExecuteOptions | undefined,
           placed: PlacedCall | undefined,
           span: RunSpan | undefined,
-        ): Promise<TOutput> => {
+        ): Promise<Returned<TOutput>> => {
           const toolCallId =
             callOptions?.toolCallId ?? link?.callIdOf(state.name, input) ?? crypto.randomUUID();
           const traced = { name: state.name, toolCallId, ...(span && { span }) };
           const once = link?.once ?? createOnce({ ...noRun(), agentId });
           const linked = linkAbortSignals([signal, callOptions?.signal]);
-          let output: TOutput;
+          let returned: ToolReturn<TOutput>;
           try {
             linked.signal.throwIfAborted();
             const decodedInput = decodeInput(input);
@@ -1212,7 +1259,7 @@ export class Tool<
                   await turn;
                   linked.signal.throwIfAborted();
                 }
-                output = await runAttempt(
+                returned = await runAttempt(
                   state.name,
                   runOnce,
                   linked.signal,
@@ -1231,6 +1278,7 @@ export class Tool<
           } finally {
             linked.dispose();
           }
+          const { output, content } = partsOfReturn(returned);
           const decodedOutput = decodeOutput(output);
           if (Result.isFailure(decodedOutput)) {
             throw new ToolOutputError(state.name, toValidationIssues(decodedOutput.failure));
@@ -1239,32 +1287,39 @@ export class Tool<
             const issues = notJson(output);
             if (issues.length > 0) throw new ToolOutputError(state.name, issues);
           }
-          return decodedOutput.success;
+          const shown = modelContentOf(content);
+          if (Result.isFailure(shown)) throw new ToolOutputError(state.name, shown.failure);
+          return {
+            output: decodedOutput.success,
+            ...(shown.success && { content: shown.success }),
+          };
         };
-        const execute = async (
+        const executeTraced = async (
           input: unknown,
           callOptions?: ToolExecuteOptions,
-        ): Promise<TOutput> => {
+        ): Promise<Returned<TOutput>> => {
           const span = startToolSpan(options.tracing, state.name, input);
           try {
             const placed = beginCallWith(options.run);
             const call = executeUntraced(input, callOptions, placed, span);
-            const output = await (placed
+            const returned = await (placed
               ? settleInPlace(placed, call, [signal, callOptions?.signal])
               : call);
-            await endToolSpan(span, output);
-            return output;
+            await endToolSpan(span, returned.output);
+            return returned;
           } catch (error) {
             await endToolSpan(span, undefined, error);
             throw error;
           }
         };
+        const execute = async (input: unknown, callOptions?: ToolExecuteOptions) =>
+          (await executeTraced(input, callOptions)).output;
         const executeForModel = async (
           input: unknown,
           callOptions?: ToolExecuteOptions,
         ): Promise<ToolModelResult<TOutput>> => {
           try {
-            return { ok: true, output: await execute(input, callOptions) };
+            return { ok: true, ...(await executeTraced(input, callOptions)) };
           } catch (error) {
             // A cancelled call stops the caller, whatever the abort reason looks like.
             const cancelled = signal.aborted || callOptions?.signal?.aborted === true;

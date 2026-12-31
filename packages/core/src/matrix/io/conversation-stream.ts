@@ -32,8 +32,9 @@ export function conversationStreams(input: {
   /** Whether the client gets the events of child runs. */
   readonly children: boolean;
   readonly errorMessage: (failure: ClientFailure) => string;
+  readonly toolFiles: boolean | undefined;
 }): StreamFactory {
-  const { network, plane, authorize, carries, children, errorMessage } = input;
+  const { network, plane, authorize, carries, children, errorMessage, toolFiles } = input;
   const store = network.getBoundedStore();
   const registry = network.getRunRegistry();
   const { tails, readers, takerOf } = network.getRunPlaces();
@@ -79,7 +80,7 @@ export function conversationStreams(input: {
       if (!isAlwaysSent && !carries(event)) return undefined;
       // What the client gets later is made of what the store has, so it gets the same now.
       const envelope = stored ? toEnvelope(stored) : wireEnvelope(told.plane, told.envelope);
-      const sent = tellClient(envelope, { errorMessage, children });
+      const sent = tellClient(envelope, { errorMessage, children, toolFiles });
       const id = stored && isInConversation ? sseEventId(meta) : undefined;
       if (id !== undefined) ids.set(sent, id);
       return sent;

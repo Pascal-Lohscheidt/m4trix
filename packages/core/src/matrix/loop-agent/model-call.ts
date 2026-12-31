@@ -2,8 +2,10 @@ import { MessageDiscarded, ReasoningDelta, TextDelta } from '../chat/events.js';
 import type {
   ChatModel,
   ModelAssistantMessage,
+  ModelFile,
   ModelPart,
   ModelRequest,
+  ModelText,
 } from '../model/chat-model.js';
 import {
   type CompleteOptions,
@@ -103,14 +105,18 @@ export async function streamAnswer(
 /** The request for the trace. Files are in every request after them: their size will do there. */
 const withoutFiles = (request: ModelRequest): ModelRequest => ({
   ...request,
-  messages: request.messages.map((message) =>
-    message.role !== 'user' || typeof message.content === 'string'
-      ? message
-      : {
-          ...message,
-          content: message.content.map((part) =>
-            part.type === 'file' ? { ...part, data: `(${part.data.length} characters)` } : part,
-          ),
-        },
-  ),
+  messages: request.messages.map((message) => {
+    if (message.role === 'tool') {
+      const content = message.content.map((result) =>
+        result.content ? { ...result, content: result.content.map(sizeOnly) } : result,
+      );
+      return { ...message, content };
+    }
+    return message.role === 'user' && typeof message.content !== 'string'
+      ? { ...message, content: message.content.map(sizeOnly) }
+      : message;
+  }),
 });
+
+const sizeOnly = (part: ModelText | ModelFile): ModelText | ModelFile =>
+  part.type === 'file' ? { ...part, data: `(${part.data.length} characters)` } : part;

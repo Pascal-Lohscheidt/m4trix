@@ -508,9 +508,7 @@ export function shownCall({
   return { toolName, input: invalidInput ?? input ?? {} };
 }
 
-type Result = {
-  readonly toolCallId: string;
-  readonly output?: unknown;
+type Result = Pick<ChatToolPart, 'toolCallId' | 'output' | 'content'> & {
   readonly isError?: boolean;
 };
 
@@ -527,8 +525,9 @@ function toolFinished(
     if (result.refused) return call.state === 'refused' ? call : { ...call, state: 'refused' };
     if (result.outcomeUnknown) return cutShort(call, 'outcome-unknown');
     if (result.background) return { ...call, state: 'done', background: 'running' };
-    const finished = { ...call, output: result.output };
-    return result.isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
+    const { output, content, isError } = result;
+    const finished = { ...call, output, ...(content && { content }) };
+    return isError ? cutShort(finished, 'failed') : { ...finished, state: 'done' };
   });
 }
 

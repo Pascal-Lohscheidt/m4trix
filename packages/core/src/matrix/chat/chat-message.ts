@@ -85,6 +85,17 @@ export type ChatFilePart = {
   readonly filename?: string;
 };
 
+/** A file that a tool has shown the model. */
+export type ChatToolFilePart = {
+  readonly type: 'file';
+  readonly mediaType: string;
+  readonly filename?: string;
+  /** How many bytes it has. Told where `data` is not. */
+  readonly size?: number;
+  /** Base64. Only from an endpoint with `toolFiles: true`. */
+  readonly data?: string;
+};
+
 export type ChatToolPart = {
   readonly type: 'tool-call';
   readonly messageId: string;
@@ -113,6 +124,8 @@ export type ChatToolPart = {
     | 'refused'
     | 'outcome-unknown';
   readonly output?: unknown;
+  /** What the model got in place of `output`, when the tool returned a `Tool.result`. */
+  readonly content?: ReadonlyArray<Pick<ChatTextPart, 'type' | 'text'> | ChatToolFilePart>;
   /**
    * The call has begun a task in the background, and the turn went on without it (see
    * `subAgentTool`). The `state` is `done` from then on; how the task goes is here:

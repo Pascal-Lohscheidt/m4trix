@@ -140,6 +140,12 @@ const collect = async (parts: AsyncIterable<ModelPart>): Promise<ModelPart[]> =>
   return all;
 };
 
+/** What is in a file. Newer versions put the data into `{ type, data }` or `{ type, url }`. */
+const dataOf = (part?: Chunk) =>
+  typeof part?.data === 'object'
+    ? Object.values(part.data as object).filter((v) => v !== 'data' && v !== 'url')[0]
+    : part?.data;
+
 /** `value` without the keys that are `undefined`, as the wire would carry it. */
 const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 
@@ -291,11 +297,6 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
       });
 
       const [text, png, cat, pdf] = plain(prompt[0]?.content) as Chunk[];
-      // Newer versions put the data into `{ type, data }` or `{ type, url }`.
-      const dataOf = (part?: Chunk) =>
-        typeof part?.data === 'object'
-          ? Object.values(part.data as object).filter((v) => v !== 'data' && v !== 'url')[0]
-          : part?.data;
       expect(text).toEqual({ type: 'text', text: 'What is this?' });
       expect(png).toMatchObject({ type: 'file', mediaType: 'image/png' });
       expect(dataOf(png)).toBe('iVBORw0KGgo=');
@@ -352,6 +353,62 @@ describe.each(sdks)('aiSdkModel with $name', ({ setup, finish, isNewer }) => {
         { type: 'error-json', value: { kind: 'timeout' } },
       ]);
       expect(results[4]?.providerOptions).toEqual({ mock: { cache: true } });
+    });
+
+    test('carries what a tool shows the model: texts and files in their order', async () => {
+      const call = { toolCallId: 'c', toolName: 'search' };
+      const picture = { type: 'file', mediaType: 'image/png' } as const;
+      const { prompt } = await sent({
+        messages: [
+          { role: 'user', content: 'Compare them' },
+          { role: 'assistant', content: [{ type: 'tool-call', ...call, input: {} }] },
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                ...call,
+                output: { files: 2 },
+                content: [
+                  { type: 'text', text: 'Before \ud83d' },
+                  { ...picture, data: 'iVBORw0KGgo=' },
+                  { type: 'text', text: 'After' },
+                  { ...picture, data: 'data:image/png;base64,iVBORw==', filename: 'after.png' },
+                ],
+                providerData: { mock: { cache: true } },
+              },
+              // An error has no files, whoever has put them there.
+              {
+                type: 'tool-result',
+                ...call,
+                output: 'broken',
+                isError: true,
+                content: [{ ...picture, data: 'iVBORw0KGgo=' }],
+              },
+            ],
+          },
+        ],
+      });
+
+      const [result, failed] = plain(prompt[2]?.content) as [Chunk, Chunk];
+      const { type, value } = result.output as { type: string; value: Chunk[] };
+      expect(type).toBe('content');
+      expect(value.filter((part) => part.type === 'text')).toEqual([
+        { type: 'text', text: 'Before \ufffd' },
+        { type: 'text', text: 'After' },
+      ]);
+      expect([value[1], value[3]].map((part) => [part?.mediaType, dataOf(part)])).toEqual([
+        ['image/png', 'iVBORw0KGgo='],
+        ['image/png', 'iVBORw=='],
+      ]);
+      // Version 5 knows no names there.
+      expect([value[1], value[3]]).toMatchObject(
+        isNewer
+          ? [{ type: expect.stringMatching(/^file/) }, { filename: 'after.png' }]
+          : [{ type: 'media' }, { type: 'media' }],
+      );
+      expect(result.providerOptions).toEqual({ mock: { cache: true } });
+      expect(failed.output).toEqual({ type: 'error-text', value: 'broken' });
     });
 
     test('has no half of a character in it, which providers refuse', async () => {
@@ -959,6 +1016,41 @@ describe('aiSdkModel with a stream of its own', () => {
       { type: 'finish', finishReason: 'stop', usage: { model: 'm' } },
     ]);
   });
+});
+
+test.each([
+  ['v4', { type: 'file', data: { type: 'data', data: 'iVBORw==' } }],
+  ['v3', { type: 'file-data', data: 'iVBORw==' }],
+  ['v2', { type: 'file-data', data: 'iVBORw==' }],
+])('a file that a tool returned has the form that a model of kind %s takes', async (kind, form) => {
+  const requests: Array<{ messages: ReadonlyArray<{ content: unknown }> }> = [];
+  const model = aiSdkModel({
+    model: { modelId: 'm', specificationVersion: kind },
+    streamText: (request: (typeof requests)[number]) => {
+      requests.push(request);
+      return { fullStream: (async function* () {})() };
+    },
+    jsonSchema: (schema: unknown) => schema,
+  } as never);
+  const file = {
+    type: 'file',
+    mediaType: 'image/png',
+    data: 'iVBORw==',
+    filename: 'a.png',
+  } as const;
+  const result = { type: 'tool-result', toolCallId: 'c', toolName: 'shoot', output: 1 } as const;
+  await collect(
+    model.stream({ messages: [{ role: 'tool', content: [{ ...result, content: [file] }] }] }),
+  );
+
+  expect(requests[0]?.messages[0]?.content).toMatchObject([
+    {
+      output: {
+        type: 'content',
+        value: [{ ...form, mediaType: 'image/png', filename: 'a.png' }],
+      },
+    },
+  ]);
 });
 
 describe('aiSdkModel, typed', () => {

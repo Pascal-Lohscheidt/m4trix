@@ -4,10 +4,17 @@ import {
   isSaid,
   toolCallsOf,
 } from '../chat/conversation.js';
-import { newestCalls, withoutThoughts } from '../chat/left-out.js';
+import {
+  filesIn,
+  isFile,
+  newestCalls,
+  shownContent,
+  withoutThoughts,
+  withoutToolFiles,
+} from '../chat/left-out.js';
 import type { RenderedMessage } from '../chat/model-messages.js';
 import { approxTokenCount } from '../context/view.js';
-import type { ModelMessage } from '../model/chat-model.js';
+import type { ModelMessage, ModelToolContent } from '../model/chat-model.js';
 import type { Turn } from './next-step.js';
 
 type Segments = ConversationState['segments'];
@@ -15,7 +22,7 @@ type Segments = ConversationState['segments'];
 /** What a file counts as until the provider says how much it takes: about what a picture does. */
 const FILE_TOKENS = 1_600;
 
-/** Tool outputs of the newest segments stay whole: the model is likely still using them. */
+/** Tool outputs of the newest segments stay whole, files too: the model is likely still using them. */
 const RECENT_SEGMENTS = 3;
 const SHORTENED_CHARACTERS = 400;
 /** At most this long is the note that says what was cut. */
@@ -77,6 +84,13 @@ export function roomFor(
 }
 
 function messageSize(message: ModelMessage): Size {
+  if (message.role === 'tool') {
+    const files = message.content.flatMap(({ content = [] }) => content.filter(isFile)).length;
+    return {
+      text: approxTokenCount({ ...message, content: message.content.map(readOfResult) }),
+      files,
+    };
+  }
   if (message.role !== 'user' || typeof message.content === 'string') {
     return { text: approxTokenCount(message), files: 0 };
   }
@@ -85,16 +99,30 @@ function messageSize(message: ModelMessage): Size {
   return { text: approxTokenCount({ ...message, content: texts }), files };
 }
 
-function entrySize(entry: ConversationEntry): Size {
-  const files = entry.kind === 'user' ? (entry.files?.length ?? 0) : 0;
-  return { text: approxTokenCount(readOf(entry)), files };
+/** What the model reads of a result, but for files: the output, or what is there in place of it. */
+function readOfResult<T extends { readonly output: unknown; readonly content?: ModelToolContent }>({
+  output,
+  content,
+  ...result
+}: T) {
+  return { ...result, output: content ? content.filter((part) => !isFile(part)) : output };
 }
+
+const entrySize = (entry: ConversationEntry): Size => ({
+  text: approxTokenCount(readOf(entry)),
+  files: filesIn(entry),
+});
 
 /** What the model reads of an entry, but for files. In which run it was said is not in a request. */
 function readOf(entry: ConversationEntry): unknown {
   if (entry.kind === 'user') return entry.text;
   if (entry.kind === 'task') return [entry.toolName, entry.output];
-  return entry.kind === 'answer' ? entry.message : [entry.message, entry.results, entry.followUp];
+  if (entry.kind === 'answer') return entry.message;
+  const results = entry.results.map((result) => {
+    const content = shownContent(result);
+    return readOfResult({ ...result, content });
+  });
+  return [entry.message, results, entry.followUp];
 }
 
 /**
@@ -119,13 +147,28 @@ function cutOutputs(segments: Segments, limitFor: (calls: number) => number): Se
     }
     if (data.kind !== 'step') return segment;
     const limit = limitFor(toolCallsOf(data.message).length);
-    const results = data.results.map(({ output, ...result }) => ({
-      ...result,
-      output: cutOutput(output, limit),
-    }));
-    const isCut = results.some(({ output }, index) => output !== data.results[index]?.output);
+    const results = data.results.map((result) => cutResult(result, limit));
+    const isCut = results.some((result, index) => result !== data.results[index]);
     return isCut ? { ...segment, data: { ...data, results } } : segment;
   });
+}
+
+type StepResult = Extract<ConversationEntry, { kind: 'step' }>['results'][number];
+
+/** The same one when there is nothing to cut. Files are whole or not there at all. */
+function cutResult(result: StepResult, limit: number): StepResult {
+  const shown = shownContent(result);
+  if (!shown) {
+    const output = cutOutput(result.output, limit);
+    return output === result.output ? result : { ...result, output };
+  }
+  const texts = shown.filter((part) => !isFile(part)).length;
+  const content = shown.map((part) => {
+    if (part.type === 'file') return part;
+    const text = cutOutput(part.text, Math.floor(limit / texts)) as string;
+    return text === part.text ? part : { ...part, text };
+  });
+  return content.some((part, index) => part !== shown[index]) ? { ...result, content } : result;
 }
 
 /** The first characters of a text. No half of an emoji at its end: not every store takes that. */
@@ -144,10 +187,10 @@ function cutOutput(output: unknown, limit: number): unknown {
 export type Shrunk = { readonly segments: Segments; readonly older: Segments };
 
 /**
- * How to get the conversation of a turn into `room`. Old tool outputs are shortened first. When that
- * does not give enough room for some steps to come, the older half goes: better a lot at once than a
- * little on every step, because each time the prompt cache starts over. `undefined` when there is
- * nothing left to take away.
+ * How to get the conversation of a turn into `room`. Old tool outputs are shortened first, and a note
+ * takes the place of each file in them. When that does not give enough room for some steps to come,
+ * the older half goes: better a lot at once than a little on every step, because each time the prompt
+ * cache starts over. `undefined` when there is nothing left to take away.
  */
 export function shrink(
   { conversation, asked }: Pick<Turn, 'conversation' | 'asked'>,
@@ -157,7 +200,7 @@ export function shrink(
   const whole = withCappedOutputs(conversation, budget).segments;
   const old = Math.max(0, whole.length - RECENT_SEGMENTS);
   const shortened = [
-    ...cutOutputs(whole.slice(0, old), () => SHORTENED_CHARACTERS),
+    ...cutOutputs(whole.slice(0, old), () => SHORTENED_CHARACTERS).map(withoutToolFiles),
     ...whole.slice(old),
   ];
   const costs = shortened.map(({ data }) => costOf(entrySize(data), room));

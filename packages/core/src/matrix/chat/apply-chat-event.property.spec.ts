@@ -1,10 +1,11 @@
 /**
  * One truth for a page: loading the conversation at any point and following the events from there
- * gives the messages that loading it again would. Random events in any order. Deterministic:
- * fixed seeds of a fixed generator.
+ * gives the messages that loading it again would. Random events in any order, told as an endpoint
+ * tells them. Deterministic: fixed seeds of a fixed generator.
  */
 import { describe, expect, test } from 'vitest';
 import { childContextPrefix } from '../agent-network/child-context.js';
+import { tellResult } from '../io/client-errors.js';
 import { applyChatEvent } from './apply-chat-event.js';
 import {
   call,
@@ -46,7 +47,7 @@ describe('chatMessages and applyChatEvent', () => {
         const followed = events
           .slice(cut)
           .reduce<ReadonlyArray<ChatMessage>>(
-            (messages, event) => freeze(applyChatEvent(messages, event)),
+            (messages, event) => freeze(applyChatEvent(messages, tellResult(event))),
             freeze(loaded),
           );
         if (JSON.stringify(followed) !== JSON.stringify(reloaded)) {
@@ -83,7 +84,7 @@ describe('chatMessages and applyChatEvent', () => {
           .slice(cut)
           .flat()
           .reduce<ReadonlyArray<ChatMessage>>(
-            (messages, event) => freeze(applyChatEvent(messages, event)),
+            (messages, event) => freeze(applyChatEvent(messages, tellResult(event))),
             chatMessages(conversationOf(events.slice(0, cut))),
           );
         shown += JSON.stringify(followed).includes('"messages":[{') ? 1 : 0;

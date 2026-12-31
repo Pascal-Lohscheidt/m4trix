@@ -399,4 +399,75 @@ describe('modelMessages', () => {
       expect(JSON.stringify(requestAfter([failed], [user('Again')])[0])).toMatch(/left out/);
     });
   });
+
+  describe('what a tool has shown the model', () => {
+    type Content = NonNullable<Parameters<typeof ToolFinished.make>[0]['content']>;
+    const png = { type: 'file', data: 'iVBORw0=', mediaType: 'image/png' } as const;
+    const shows = (content: Content, isError?: boolean) =>
+      ToolFinished.make({ ...finished('a', { width: 800 }, isError).payload, content });
+    const looks = step('m1', says('', call('a')));
+    /** The result of the call in the request after a turn with `content`, and other turns. */
+    const resultAfter = (content: Content, ...later: Unbound[][]) => {
+      const [, , { content: [result] = [] } = {}] = requestAfter(
+        [user('Look'), looks, shows(content), ...(later.length > 0 ? [] : [answer('Nice.')])],
+        ...later,
+      );
+      return result;
+    };
+
+    test('goes to it in every request, in the order that the tool gave', () => {
+      const content = [
+        { type: 'text', text: 'Before' },
+        png,
+        { type: 'text', text: 'After' },
+        { ...png, filename: 'after.png' },
+      ] as const;
+
+      expect(resultAfter([...content])).toEqual({
+        type: 'tool-result',
+        toolCallId: 'a',
+        toolName: 'refund',
+        output: { width: 800 },
+        content,
+      });
+      expect(resultAfter([...content], [answer('Nice.')], [user('And?'), answer('Yes.')])).toEqual(
+        resultAfter([...content]),
+      );
+    });
+
+    test('is not there where there is nothing in it, or the call has failed', () => {
+      expect(resultAfter([])).not.toHaveProperty('content');
+      expect(resultAfter([{ type: 'text', text: ' ' }])).not.toHaveProperty('content');
+      const [, , failed] = requestAfter([user('Look'), looks, shows([png], true), answer('Oh.')]);
+      expect(failed?.content[0]).not.toHaveProperty('content');
+    });
+
+    test('has a note for a file that is not there, or behind a URL', () => {
+      const { data: _, ...gone } = png;
+      const note = (name: string) => ({
+        type: 'text',
+        text: `(The file "${name}" was left out.)`,
+      });
+
+      expect(
+        resultAfter([
+          { ...gone, size: 5 },
+          { ...png, data: 'https://169.254.169.254/latest', filename: 'a.png' },
+          png,
+        ]),
+      ).toHaveProperty('content', [note('image/png'), note('a.png'), png]);
+    });
+
+    test('has a note for a file that two turns in a row failed on', () => {
+      const texts = [{ type: 'text', text: '(The file "image/png" was left out.)' }];
+
+      expect(resultAfter([png], [])).toHaveProperty('content', [png]);
+      expect(resultAfter([png], [user('Again')])).toHaveProperty('content', texts);
+      // Whatever else has failed since: it was not this one.
+      expect(resultAfter([png], [answer('Nice.')], [user('Again')], [user('Hm')])).toHaveProperty(
+        'content',
+        [png],
+      );
+    });
+  });
 });

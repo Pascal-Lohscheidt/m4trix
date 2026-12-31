@@ -18,7 +18,7 @@ Each returns a new `Tool`. Only `.define` is needed.
 |--------|---|
 | `Tool.of({ name, description })` | The name has 1 to 64 letters, digits, `_` or `-` (`TOOL_NAME_PATTERN`): that is what all providers accept |
 | `.input(schema)` | An `S.Struct`. The model gets it as JSON Schema. `annotate({ description })` on a field tells the model more. Without it the tool takes nothing, and `input` is an empty object |
-| `.output(schema)` | What the function returns. Checked as well. Without it the output has the type that the function returns, and must be something JSON can hold |
+| `.output(schema)` | What the function returns, or the `output` of its [`Tool.result`](#show-the-model-a-file). Checked as well. Without it the output has the type that the function returns, and must be something JSON can hold |
 | `.define(fn)` | The function. Returns the finished tool, so call it last |
 | `.dependsOn(...layers)` | [Layers](agent.md#dependency-layers) it needs. An agent with this tool needs them too |
 | `.emits(events, options?)` | Events it may emit, as for an [agent](agent.md#emitsevents). The agent does not have to repeat them |
@@ -49,6 +49,18 @@ A finished tool can bring the agents that do its work, in `agents`. What it begi
 | `toolCallId` | The id that the provider gave the call, or a random one |
 | `reportUsage(usage)` | When the tool calls a model itself |
 | `complete()` | Ends the run as completed |
+
+## Show the model a file
+
+The model reads what a tool returns as text. For a screenshot, a scanned page or a chart, return a `Tool.result`: your code gets the `output`, and the model sees the `content`, texts and files in the order you give them.
+
+<Snippet file="guides/loop-agent/screenshot.ts" region="tool" title="screenshot.ts" />
+
+- **With `content` the model does not get `output`.** Put into a text what it has to know of it. An empty `content` counts as none.
+- **`data`** is a `Uint8Array` or base64. A URL is refused: read what is behind it. A file that does not fit is a `ToolOutputError`, as wrong output is.
+- **The provider has to take files in the result of a tool.** Anthropic, Google and OpenAI with its Responses API do. For some others the AI SDK writes them out as text, which the model cannot read and you pay for. Which kinds of files a model reads is up to it too: images, and often PDFs.
+- **Only the model of a [loop agent](../guides/loop-agent.md#files-of-tools) sees `content`.** `execute()`, [`toAiSdk`](#in-an-agent) and code in a [`codeTool`](../guides/tool-sources.md#code-that-calls-tools) get the `output`. In a loop of your own, pass the `content` of `executeForModel` on in the [`tool-result`](../guides/models.md#tool-calls).
+- **A tool that returns anything else** works as always, also when that has a field `content`.
 
 ## In an agent
 
@@ -84,7 +96,7 @@ Outside of an agent, for a test or a script, `tool.bind({ layers })` makes a too
 | Method of a bound tool | |
 |--------|---|
 | `execute(input, options?)` | Resolves with the output, rejects with one of the [errors](#errors) |
-| `executeForModel(input, options?)` | Resolves with `{ ok: true, output }` or `{ ok: false, error }`, to send back to the model |
+| `executeForModel(input, options?)` | Resolves with `{ ok: true, output, content? }` or `{ ok: false, error }`, to send back to the model. `content` is there when the tool [shows it something else](#show-the-model-a-file) |
 | `needsApproval(input, options?)` | Whether this call needs a yes |
 | `toJsonSchema()` | Name, description and parameters |
 

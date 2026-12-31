@@ -26,6 +26,20 @@ export function generator(seed: number): () => number {
 
 const CALL_IDS = ['a', 'b', 'c', 'refund:0'];
 
+const picture = { type: 'file', mediaType: 'image/png' } as const;
+/** What tools have shown the model. An agent of your own may store what no tool of ours returns. */
+const CONTENTS = [
+  [],
+  [{ type: 'text', text: ' ' }],
+  [
+    { type: 'text', text: 'It looks like this:' },
+    { ...picture, data: 'iVBORw0=' },
+  ],
+  [{ ...picture, data: 'iVBORw0=', filename: 'a.png' }, picture],
+  [{ ...picture, data: 'https://a.example/b.png' }],
+  [{ ...picture, size: 5 }],
+] as const;
+
 /**
  * `length` chat events in no sensible order, over a few runs and few call ids: results before
  * their calls, calls without results, decisions nobody asked for, steps after answers, empty
@@ -136,6 +150,7 @@ export function randomHistory(seed: number, length: number): StoredChatEvent[] {
         toolCallId: pick(CALL_IDS),
         toolName: 'refund',
         output: pick(['ok', { n: 1 }, null, '', { deep: ['👋'] }]),
+        content: random() < 0.3 ? pick(CONTENTS) : undefined,
         isError: maybe(true),
         refused: random() < 0.2 ? true : undefined,
       }),

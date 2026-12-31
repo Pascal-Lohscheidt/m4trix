@@ -18,6 +18,7 @@ sidebarTitle: "Chat Endpoint and Client"
 | `idempotencyKey(event)` | for a decision `approval:<toolCallId>`, for a message the header `Idempotency-Key` | What makes two requests [the same one](io-adapters.md#send-a-request-again). So a call is decided once: whoever decides second gets the run of the first decision, whatever they said. When your function returns `undefined`, the default counts |
 | `events`, `names` | all | Only these of the [chat events](../guides/loop-agent.md#an-agent-of-your-own), as for [`registerSSEStream`](io-adapters.md#registerssestream-options). What is left out is not in the stored chat either |
 | `children` | `false` | Also send what [sub-agents](../guides/loop-agent.md#show-what-a-sub-agent-does) do |
+| `toolFiles` | `false` | Also send what is in the [files of tools](../guides/loop-agent.md#files-of-tools), as base64. Without it the page learns their `mediaType`, `filename` and `size` |
 | `maxBodyBytes` | `10_000_000` | How many bytes a request may have, 10 MB by default. [Files](../guides/loop-agent.md#stream-it-to-a-browser) are sent as base64, which is a third larger. `Infinity` for no limit |
 | `maxDuration`, `idleTimeout`, `maxTokens`, `reconnectWindow`, … | | As for [`registerSSEStream`](io-adapters.md#registerssestream-options) |
 | `heartbeat`, `logger`, `waitUntil` | | As for [`FetchEndpoint`](io-adapters.md#fetchendpoint) |

@@ -45,8 +45,20 @@ const step = (toolCallId: string, leftOut?: 'reasoning' | 'files') =>
     message: thinks('Hm.', says('', call(toolCallId))),
     leftOut,
   });
-const finished = (toolCallId: string) =>
-  ToolFinished.make({ toolCallId, toolName: 'refund', output: 'ok' });
+const finished = (toolCallId: string, ...filenames: string[]) =>
+  ToolFinished.make({
+    toolCallId,
+    toolName: 'refund',
+    output: 'ok',
+    ...(filenames.length > 0 && {
+      content: filenames.map((filename) => ({
+        type: 'file' as const,
+        data: 'aGk=',
+        mediaType: 'image/png',
+        filename,
+      })),
+    }),
+  });
 const begun = (toolCallId: string) =>
   ToolFinished.make({ toolCallId, toolName: 'dig', output: 'It has begun.', background: true });
 const over = (toolCallId: string) =>
@@ -72,6 +84,20 @@ const textsOf = (state: ConversationState | undefined) =>
       .map((part) => (part.type === 'tool-call' ? `[${part.toolCallId}]` : part.text))
       .join(' ');
   });
+
+/** What tools have shown the model, one text for each step. */
+const shownIn = (state: ConversationState | undefined) =>
+  state?.segments.flatMap(({ data }) =>
+    data.kind === 'step'
+      ? [
+          data.results
+            .flatMap(({ content = [] }) => content)
+            .map((part) => (part.type === 'file' ? `<${part.filename}>` : part.text))
+            .join(' '),
+        ]
+      : [],
+  );
+const leftOut = (filename: string) => `(The file "${filename}" was left out.)`;
 
 const NOTE = expect.stringMatching(
   /^\(A note .*\. A message of the user and what came of it were left/,
@@ -119,6 +145,28 @@ describe('withoutRefused', () => {
       'Hm. Three.',
       'So?',
     ]);
+  });
+
+  test('has no files of tools before an answer that was only possible without them', () => {
+    const state = conversation(
+      inRun('r1', user('Hi'), step('a'), finished('a', 'a.png'), answer('One.')),
+      inRun('r2', user('And?'), step('b'), finished('b', 'b.png', 'c.png'), step('c')),
+      inRun('r2', finished('c', 'd.png'), answer('Two.', { leftOut: 'files' })),
+      inRun('r3', user('So?'), step('d'), finished('d', 'e.png'), answer('Three.')),
+    );
+
+    // It was about the results of the newest calls, so it has read these.
+    expect(shownIn(withoutRefused(state))).toEqual([
+      leftOut('a.png'),
+      `${leftOut('b.png')} ${leftOut('c.png')}`,
+      '<d.png>',
+      '<e.png>',
+    ]);
+    const thoughtless = conversation(
+      inRun('r1', user('Hi'), step('a'), finished('a', 'a.png'), answer('One.')),
+      inRun('r2', user('And?'), answer('Two.', { leftOut: 'reasoning' })),
+    );
+    expect(shownIn(withoutRefused(thoughtless))).toEqual(['<a.png>']);
   });
 
   describe('when the model declined to answer', () => {
@@ -228,6 +276,25 @@ describe('withoutOlderFiles', () => {
       inRun('r2', user('And?')),
     );
     expect(textsOf(withoutOlderFiles(answered))?.slice(1, 3)).toEqual(['[b]', 'One.']);
+  });
+
+  test('has the files of the newest calls only, when tools returned some', () => {
+    const turn = [user('Hi'), step('a'), finished('a', 'a.png'), step('b')];
+
+    expect(
+      shownIn(withoutOlderFiles(conversation(inRun('r1', ...turn, finished('b', 'b.png'))))),
+    ).toEqual([leftOut('a.png'), '<b.png>']);
+    // Those are what it is to read now, whatever it was that made them so many.
+    expect(
+      withoutOlderFiles(
+        conversation(inRun('r1', user('Hi'), step('a'), finished('a', 'a.png', 'b.png'))),
+      ),
+    ).toBeUndefined();
+    const answered = conversation(
+      inRun('r1', user('Hi'), step('a'), finished('a', 'a.png'), answer('One.')),
+      inRun('r2', user('And?')),
+    );
+    expect(shownIn(withoutOlderFiles(answered))).toEqual([leftOut('a.png')]);
   });
 
   test('is nothing when there are no older files', () => {

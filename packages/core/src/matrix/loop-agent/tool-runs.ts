@@ -114,7 +114,7 @@ export async function runTool(
       },
     );
     if (result.isError) throw errorOf({ ...result, message: describeCause(result.output) });
-    return result.output;
+    return result;
   };
   const running = innerCallsOf(tool)?.runWith(runFromCode) ?? tool;
   const result = await running.executeForModel(input, options);

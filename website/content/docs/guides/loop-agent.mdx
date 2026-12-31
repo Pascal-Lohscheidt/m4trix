@@ -31,6 +31,18 @@ The other agents can [`ask`](../api-reference/agent.md#ask) it a `UserMessage`: 
 
 `tools` also takes [tool sources](tool-sources.md): an MCP server, skills, or your own function that returns tools, for example by `principal`. They are asked before every model call. Let them return the same tools during a chat unless you need others: see [below](#keep-the-start-of-a-request-the-same). What the tools of your own source or function need is not known beforehand: name their layers in `dependsOn` and the events they emit in `emits`.
 
+### Files of tools
+
+A tool can show the model a picture or a PDF, when it returns a [`Tool.result`](../api-reference/tools.md#show-the-model-a-file):
+
+<Snippet file="guides/loop-agent/screenshot.ts" region="tool" title="screenshot.ts" />
+
+- **The files are stored with the chat,** as base64. A later turn has them, and so does another server that goes on with this one.
+- **They go to the model with every request,** as [those of the user](#stream-it-to-a-browser) do, until the chat gets [too long](#long-chats). Make them as small as the model can still read.
+- **The page does not get them.** In the `content` of the call it reads the texts, and the `mediaType`, `filename` and `size` of each file. To show the pictures, set `toolFiles: true` in [`chatEndpoint`](../api-reference/chat.md#chatendpoint). Then the page gets all files of all tools, again each time that it loads the chat:
+
+<Snippet file="guides/loop-agent/screenshot.ts" region="page" title="pictures.ts" />
+
 ## Stream it to a browser
 
 <Snippet file="guides/loop-agent/agent.ts" region="route" title="app/api/chat/route.ts" />
@@ -194,7 +206,7 @@ A sub-agent publishes to the channels of the agent that calls it, as far as thes
 
 ## Long chats
 
-A request may take `contextTokens` (default 100,000). When a chat gets longer, old tool outputs are shortened first; then the older half is replaced by a summary. The model reads that as the first message of the chat, marked as a record of your app and not as words of the user.
+A request may take `contextTokens` (default 100,000). When a chat gets longer, old tool outputs are shortened first, and their files left out; then the older half is replaced by a summary. The model reads that as the first message of the chat, marked as a record of your app and not as words of the user.
 
 <Snippet file="guides/loop-agent/options.ts" region="context" title="support.ts" />
 
@@ -224,6 +236,7 @@ Four functions around the model and the tools. All are optional and may be async
 - **`afterModel` also gets half an answer,** when the user [stops the turn](#when-the-user-stops-a-turn) in the middle of one. `signal` is aborted then. When it throws, the half is not kept.
 - **`beforeTool` is not asked again** about a call that a person has approved.
 - **`beforeTool` and `afterTool` see every tool that runs,** by its own name, also behind `toolSearch` and `codeTool`. The tools of a [sub-agent](#sub-agents) only go through the functions of that one. Give it the same functions when a rule is for both. For a task [in the background](#sub-agents-in-the-background), `afterTool` is asked when it is over.
+- **Look at `content` too in `afterTool`.** When a tool [shows the model a file](#files-of-tools), the result has both, `output` and `content`, and the model reads the `content`. A result that you return without it has none. `{ ...result, output: … }` keeps it.
 - **Whoever may read the chat may read tool results.** Take out in `afterTool` what is not for them. The [trace](observability.md#traces) has what the tool returned.
 - **The message of an error that a tool throws** goes to the model, and not to the page: that gets `Something went wrong on the server`. To say more, return your own text from `afterTool`, or let some errors through with [`errorMessage`](error-handling-observability.md#what-the-client-sees), an option of `chatEndpoint`. The model may repeat what it has read, so do not put secrets into errors.
 
@@ -326,7 +339,7 @@ Another server takes the turn after 30 seconds, or after your [`lease`](../api-r
 
 - **A model call** is tried three times, see [Retry and fallback](models.md#retry-and-fallback). Change that with `retry`, or turn it off with `retry: false`. When the model starts its answer over, the page drops the first half. A `ModelRetried` tells the page of every retry, without the error: that goes to `retry.onRetry`.
 - **For a fallback,** pass `withFallback(withRetry(a), withRetry(b))` as the `model`, and `retry: false`. Then each model is tried again before the next one gets its turn. No `ModelRetried` is emitted for these.
-- **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
+- **A provider can refuse a chat that it took before:** Claude when something before its thoughts has changed, OpenAI when an id is too old, another model when there are files it does not take. The agent then asks without what the model thought so far, and if need be without the files of earlier messages and tools. The answer says so in `leftOut` (`'reasoning'` or `'files'`), and the next requests leave out the same.
 - **A model can decline to answer:** `stopped: 'content-filter'`. The page keeps the message. The model gets a note in its place from then on, or it would decline everything that comes after.
 - **An answer that breaks off** at the limit of output tokens has `stopped: 'length'`. Tools it wanted to call are not run, because their input may not be whole, and the model is told.
 - **When the model fails for good,** the run fails with its error, and the stream ends with [`m4trix:run.failed`](../api-reference/io-adapters.md#run-lifecycle). The turn then has the `status: 'failed'`, also when the page is loaded again; one that was stopped has `'cancelled'`. The user can write again, and the chat goes on. A turn whose server died stays `'running'` until [another one takes it](#when-the-server-dies), and for good when there is none that shares the store.

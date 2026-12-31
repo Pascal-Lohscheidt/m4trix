@@ -179,6 +179,13 @@ export type SseProxyConsumerOptions<
    * The store, `outcome()`, `run.events()`, logs and traces have the message in full.
    */
   errorMessage?: (failure: ClientFailure) => string;
+  /**
+   * Whether clients get the files that the tools of a chat have shown the model (`Tool.result`), such
+   * as a screenshot. Default: `false`. The `content` of the call then says what files there are, with
+   * their `mediaType` and `size`. With `true` each has its `data`, as base64: also those that nobody
+   * wrote for the user, and again each time that a page loads the chat.
+   */
+  toolFiles?: boolean;
 } & RunTimeouts &
   RunLimitOptions;
 

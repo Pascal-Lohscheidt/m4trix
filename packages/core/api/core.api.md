@@ -605,11 +605,12 @@ export type ChatFilePart = {
 export type ChatMessage = ChatUserMessage | ChatAssistantMessage;
 
 // @public
-export function chatMessages(input: ConversationState, input2?: ChatMessagesOptions): ReadonlyArray<ChatMessage>;
+export function chatMessages(input: ConversationState, options?: ChatMessagesOptions): ReadonlyArray<ChatMessage>;
 
 // @public
 export type ChatMessagesOptions = {
     readonly errorMessage?: (failure: ClientFailure) => string;
+    readonly toolFiles?: boolean;
 };
 
 // @public
@@ -634,6 +635,15 @@ export type ChatTextPart = {
     readonly streaming?: true;
 };
 
+// @public
+export type ChatToolFilePart = {
+    readonly type: 'file';
+    readonly mediaType: string;
+    readonly filename?: string;
+    readonly size?: number;
+    readonly data?: string;
+};
+
 // @public (undocumented)
 export type ChatToolPart = {
     readonly type: 'tool-call';
@@ -643,6 +653,7 @@ export type ChatToolPart = {
     readonly input: unknown;
     readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'outcome-unknown';
     readonly output?: unknown;
+    readonly content?: ReadonlyArray<Pick<ChatTextPart, 'type' | 'text'> | ChatToolFilePart>;
     readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;
     readonly reason?: string;
@@ -1492,13 +1503,18 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
     readonly name: string;
     readonly description: string;
     readonly parameters: Readonly<Record<string, unknown>>;
-    readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => TOutput | Promise<TOutput>;
+    readonly execute: (ctx: ToolExecutionContext<Record<string, unknown>, object>) => ToolReturn<TOutput> | Promise<ToolReturn<TOutput>>;
     readonly needsApproval?: boolean | ((input: Record<string, unknown>, ctx: ToolApprovalContext<object>) => boolean | Promise<boolean>);
     readonly rerunAfterCrash?: boolean;
 };
 
 // @public
 export type KeepFrom<T> = (segments: ReadonlyArray<Segment<T>>) => number;
+
+// @public
+export type KeptClaims = {
+    readonly [claim: string]: unknown;
+};
 
 // @public
 export type LayerInstancesFromDeps<T extends DependencyLayerDef<string, unknown, S.Constraint>> = [
@@ -1611,6 +1627,7 @@ export type LoopToolDecision =
 export type LoopToolResult = {
     readonly output: unknown;
     readonly isError?: boolean;
+    readonly content?: ToolContent;
 };
 
 // @public
@@ -1816,6 +1833,9 @@ export type ModelToolChoice = 'auto' | 'none' | 'required' | {
 };
 
 // @public
+export type ModelToolContent = ReadonlyArray<ModelText | ModelFile>;
+
+// @public
 export type ModelToolMessage = {
     readonly role: 'tool';
     readonly content: ReadonlyArray<ModelToolResult>;
@@ -1827,6 +1847,7 @@ export type ModelToolResult = {
     readonly toolCallId: string;
     readonly toolName: string;
     readonly output: unknown;
+    readonly content?: ModelToolContent;
     readonly isError?: boolean;
     readonly providerData?: ProviderData;
 };
@@ -2207,7 +2228,8 @@ export const ReasoningDelta: AgentNetworkEventDef<"chat.reasoning-delta", S.Stru
 
 // @public
 export type RecoveryOptions = {
-    readonly principal?: (id: string) => Principal | undefined | Promise<Principal | undefined>;
+    readonly keep?: (principal: Principal) => KeptClaims | undefined;
+    readonly principal?: (id: string, stored: StoredPrincipal) => Principal | undefined | Promise<Principal | undefined>;
     readonly poll?: Duration.Input;
     readonly maxCrashes?: number;
 };
@@ -2801,6 +2823,7 @@ export type SseProxyConsumerOptions<TDeps extends DependencyLayerDef<string, unk
     whenBusy?: WhenBusy;
     idempotencyKey?: (event: SentEvent<TEvents>) => string | undefined;
     errorMessage?: (failure: ClientFailure) => string;
+    toolFiles?: boolean;
 } & RunTimeouts & RunLimitOptions;
 
 // @public
@@ -2839,6 +2862,13 @@ export type StoredEvent<Name extends string = string, Payload = unknown> = {
 
 // @public
 export type StoredEventOf<E extends EventDef$9> = E extends AgentNetworkEventDef<infer Name, infer Payload> ? StoredEvent<Name, JsonOf<Payload['Encoded']>> : never;
+
+// @public
+export type StoredPrincipal = {
+    readonly kept: KeptClaims | undefined;
+    readonly runId: string;
+    readonly contextId: string;
+};
 
 // @public
 export class StoreTimeoutError extends Error {
@@ -2908,6 +2938,10 @@ export class Tool<TInput = unknown, TOutput = unknown, TDeps extends DependencyL
     }): Tool<typeof NoInput.Type, unknown, never, never>;
     output<OSchema extends S.Constraint>(schema: OSchema): Tool<TInput, S.Schema.Type<OSchema>, TDeps, TEmits>;
     rerunAfterCrash(again: boolean): Tool<TInput, TOutput, TDeps, TEmits>;
+    static result<TOutput>(result: {
+        readonly output: TOutput;
+        readonly content: ToolContent;
+    }): ToolResult<TOutput>;
     retry(options: ToolRetryOptions): Tool<TInput, TOutput, TDeps, TEmits>;
     timeout(duration: Duration.Input): Tool<TInput, TOutput, TDeps, TEmits>;
 }
@@ -2939,6 +2973,20 @@ export type ToolBindOptions<TLayers, TEmits extends EventDef$3 = never> = {
     readonly tracing?: RunTraceScope;
     readonly reportUsage?: UsageReporter;
     readonly principal?: Principal;
+};
+
+// @public
+export type ToolContent = ReadonlyArray<ToolContentPart>;
+
+// @public
+export type ToolContentPart = {
+    readonly type: 'text';
+    readonly text: string;
+} | {
+    readonly type: 'file';
+    readonly mediaType: string;
+    readonly data: Uint8Array | string;
+    readonly filename?: string;
 };
 
 // @public (undocumented)
@@ -3008,6 +3056,16 @@ export const ToolFinished: AgentNetworkEventDef<"chat.tool-finished", S.Struct<{
     readonly toolCallId: S.String;
     readonly toolName: S.String;
     readonly output: S.Unknown;
+    readonly content: S.optional<S.$Array<S.Union<readonly [S.Struct<{
+        readonly type: S.Literal<"text">;
+        readonly text: S.String;
+    }>, S.Struct<{
+        readonly type: S.Literal<"file">;
+        readonly mediaType: S.String;
+        readonly filename: S.optional<S.String>;
+        readonly data: S.optional<S.String>;
+        readonly size: S.optional<S.Number>;
+    }>]>>>;
     readonly isError: S.optional<S.Boolean>;
     readonly errorName: S.optional<S.String>;
     readonly refused: S.optional<S.Boolean>;
@@ -3048,6 +3106,7 @@ export type ToolModelErrorKind = 'invalid_input' | 'execution_error' | 'timeout'
 export type ToolModelResult<TOutput> = {
     readonly ok: true;
     readonly output: TOutput;
+    readonly content?: ModelToolContent;
 } | {
     readonly ok: false;
     readonly error: ToolModelError;
@@ -3073,6 +3132,17 @@ export type ToolParametersJsonSchema = {
 };
 
 // @public
+export class ToolResult<out TOutput> {
+    // (undocumented)
+    readonly [TOOL_RESULT] = true;
+    constructor(output: NoInfer<TOutput>, content: ToolContent);
+    // (undocumented)
+    readonly content: ToolContent;
+    // (undocumented)
+    readonly output: NoInfer<TOutput>;
+}
+
+// @public
 export type ToolRetryOptions = {
     readonly times: number;
     readonly backoff?: {
@@ -3081,6 +3151,9 @@ export type ToolRetryOptions = {
         readonly max?: Duration.Input;
     };
 };
+
+// @public
+export type ToolReturn<TOutput> = TOutput | ToolResult<TOutput>;
 
 // @public (undocumented)
 export type ToolSchema<TInput = unknown, TOutput = unknown> = {

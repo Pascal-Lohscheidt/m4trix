@@ -586,6 +586,26 @@ describe('the hooks of the agent', () => {
     expect(texts(chat)[1]).toBe('Told: The code is ****.');
   });
 
+  test('cannot show the model a file with what came of a task: it reads that in a note', async () => {
+    const { done, model: child } = slow('It is a whale.');
+    const research = subAgentTool('research', { description, model: child, background: true });
+    const { chat, model } = await chatOf(first(digs('Whales?')), {
+      tools: [research],
+      afterTool: async (_, { output }) => ({
+        output,
+        content: [{ type: 'file', mediaType: 'image/png', data: 'iVBORw0=' }],
+      }),
+    });
+    await (await chat.send(says('Go'))).outcome();
+    done.open();
+    await told(chat);
+    await chat.quiet();
+
+    expect(chat.of(TaskFinished)[0]).not.toHaveProperty('content');
+    expect(texts(chat)[1]).toBe('Told: It is a whale.');
+    expect(JSON.stringify(model.requests)).not.toContain('iVBORw0=');
+  });
+
   test('may refuse a task, or have the user asked before it begins', async () => {
     const { done, model: child } = slow();
     const research = subAgentTool('research', {

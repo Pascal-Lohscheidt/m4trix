@@ -49,8 +49,14 @@ type SendOptions = {
 /** How many runs were started with a store, in whichever network: each has an id of its own. */
 const runsWith = new WeakMap<AgentNetworkStore, number>();
 
-/** For `chatMessages`: the errors of tools as the app itself gets them, whose events are followed here. */
-export const IN_FULL = { errorMessage: ({ message }: { readonly message: string }) => message };
+/**
+ * For `chatMessages`: the errors and files of tools as the app itself gets them, whose events are
+ * followed here.
+ */
+export const IN_FULL = {
+  errorMessage: ({ message }: { readonly message: string }) => message,
+  toolFiles: true,
+};
 
 /** A chat with a started network. */
 export async function openChat<TDeps extends AnyLayer = never>(

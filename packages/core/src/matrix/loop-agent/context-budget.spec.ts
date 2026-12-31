@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { call, conversationOf, historyOf, inRun, says } from '../chat/chat-history.spec-helper.js';
+import {
+  call,
+  conversationOf,
+  historyOf,
+  inRun,
+  says,
+  type Unbound,
+} from '../chat/chat-history.spec-helper.js';
 import type { ConversationEntry, ConversationState } from '../chat/conversation.js';
 import {
   ApprovalDecided,
@@ -30,6 +37,16 @@ const step = (id: string, output: unknown, ...others: string[]) => {
 };
 const answer = (messageId: string, text: string) =>
   AssistantMessage.make({ messageId, text, message: says(text) });
+
+const picture = { type: 'file', mediaType: 'image/png', data: 'x'.repeat(4_000_000) } as const;
+/** A step whose tool has shown the model a picture, and `text` with it. */
+const shows = (id: string, text: string, output: unknown = 'ok') => {
+  const [called, finished] = step(id, output) as [Unbound, ReturnType<typeof ToolFinished.make>];
+  const content = [{ type: 'text' as const, text }, picture];
+  return [called, ToolFinished.make({ ...finished.payload, content })];
+};
+const contentsOf = ({ segments }: Pick<ConversationState, 'segments'>) =>
+  segments.flatMap(({ data }) => (data.kind === 'step' ? data.results : [])).map((r) => r.content);
 
 const outputsOf = ({ segments }: Pick<ConversationState, 'segments'>): unknown[] =>
   segments.flatMap(({ data }) =>
@@ -126,6 +143,26 @@ describe('roomFor', () => {
   });
 });
 
+describe('roomFor what a tool has shown the model', () => {
+  const result = { type: 'tool-result', toolCallId: 'a', toolName: 'refund' } as const;
+  const shown = (text: string, output: unknown = 'ok'): RenderedMessage => ({
+    message: {
+      role: 'tool',
+      content: [{ ...result, output, content: [{ type: 'text', text }, picture] }],
+    },
+  });
+
+  test('counts a picture like one of the user, not by its bytes', () => {
+    expect(roomFor(2_000, '', [shown('Look')])).toBeUndefined();
+    expect(roomFor(1_000, '', [shown('Look')])).toMatchObject({ perFile: 1_600 });
+  });
+
+  test('counts the texts next to it, and not the output that the model does not get', () => {
+    expect(roomFor(2_000, '', [shown('x'.repeat(4_000))])).toBeDefined();
+    expect(roomFor(2_000, '', [shown('Look', 'x'.repeat(4_000))])).toBeUndefined();
+  });
+});
+
 describe('withCappedOutputs', () => {
   test('gives one output a quarter of the budget, and says what is missing', () => {
     const conversation = conversationOf(
@@ -154,6 +191,26 @@ describe('withCappedOutputs', () => {
       `${'x'.repeat(100)}\n[The first 100 of 500 characters. The rest was left out.]`,
       { found: 2 },
     ]);
+  });
+
+  test('cuts the texts that a tool has shown the model, never a file', () => {
+    const conversation = conversationOf(
+      historyOf(inRun('r1', user('Hi'), ...shows('a', 'x'.repeat(500), 'y'.repeat(500)))),
+    );
+    const capped = withCappedOutputs(conversation, 100);
+
+    expect(contentsOf(capped)).toEqual([
+      [
+        {
+          type: 'text',
+          text: `${'x'.repeat(100)}\n[The first 100 of 500 characters. The rest was left out.]`,
+        },
+        picture,
+      ],
+    ]);
+    // Nobody reads that, so it takes no room.
+    expect(outputsOf(capped)).toEqual(['y'.repeat(500)]);
+    expect(withCappedOutputs(conversation, 1_000)).toEqual(conversation);
   });
 
   test('gives all outputs of a step half of it, and cuts JSON as text', () => {
@@ -207,6 +264,22 @@ describe('shrink', () => {
       thoughts: ['s0', 's1', 's6'],
       counts: ['s0', 's1'],
     });
+  });
+
+  test('puts notes in place of the pictures that tools returned, those of the newest left out', () => {
+    const events = [1, 2, 3, 4, 5].flatMap((n) => shows(`s${n}`, `Page ${n}`));
+    const state = conversationOf(historyOf(inRun('r1', user('Hi'), ...events)));
+    const shrunk = shrink(turnIn(state), 10_000, room(7_000));
+
+    expect(shrunk?.older).toEqual([]);
+    const whole = (n: number) => [{ type: 'text', text: `Page ${n}` }, picture];
+    const noted = (n: number) => [
+      { type: 'text', text: `Page ${n}` },
+      { type: 'text', text: '(The file "image/png" was left out.)' },
+    ];
+    expect(contentsOf(shrunk ?? state)).toEqual([noted(1), noted(2), whole(3), whole(4), whole(5)]);
+    // The provider counts anew after the first one that is gone.
+    expect(stepsWith(shrunk?.segments)).toEqual({ thoughts: ['s1', 's5'], counts: ['s1'] });
   });
 
   test('then keeps the newest half, and the message of the user', () => {

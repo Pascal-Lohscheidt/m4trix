@@ -201,7 +201,8 @@ async function outcomeOf(
 ): Promise<Outcome> {
   const { toolCallId } = ended;
   const { schema } = tool;
-  const finished = (result: CallOutcome) =>
+  // The model reads of it in a note, which is a text.
+  const finished = ({ content: _, ...result }: CallOutcome) =>
     TaskFinished.make({ toolCallId, toolName: schema.name, ...result });
   // When the store fails, so does this run, and the next one tells what came of the task.
   const { input, result } = await tool.resultOf(ended, () => readRunBeside(run.history, ended));

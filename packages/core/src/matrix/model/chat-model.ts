@@ -121,12 +121,21 @@ export type ModelToolCall = {
   readonly providerData?: ProviderData;
 };
 
+/** Texts and files, in their order. */
+export type ModelToolContent = ReadonlyArray<ModelText | ModelFile>;
+
 export type ModelToolResult = {
   readonly type: 'tool-result';
   readonly toolCallId: string;
   readonly toolName: string;
   /** A string reaches the model as it is, any other value as JSON. */
   readonly output: unknown;
+  /**
+   * What the model gets in place of `output`: a tool that shows it an image returned both (see
+   * `Tool.result`). Send `output` if your model takes no files in the results of tools, or when
+   * `isError` is set.
+   */
+  readonly content?: ModelToolContent;
   /** The call failed, and `output` says why. */
   readonly isError?: boolean;
   readonly providerData?: ProviderData;

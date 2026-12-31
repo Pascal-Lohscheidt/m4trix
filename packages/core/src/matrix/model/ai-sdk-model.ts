@@ -6,6 +6,8 @@ import {
   type AiSdkStreamResult,
   partsOf,
   quietSettings,
+  type ToSdkFile,
+  toolFileFor,
   usageOf,
   withoutDataUrl,
 } from './ai-sdk-versions.js';
@@ -84,6 +86,8 @@ export type AiSdkModelOptions<TStreamText extends AiSdkStreamText> = {
  * - The SDK does not retry and prints nothing. Wrap the model in `withRetry`; errors reach you as
  *   the provider's SDK made them. Warnings go to `onWarning` (version 7) or to the function in
  *   `globalThis.AI_SDK_LOG_WARNINGS`, if you set one.
+ * - Files in the results of tools (`Tool.result`) need a provider that takes them there, such as
+ *   Anthropic, Google or OpenAI with its Responses API. For some others the SDK writes them out as text.
  * - It never runs a tool. Tools that run at the provider, such as its web search, are not
  *   supported; calls to them are left out of the answer.
  */
@@ -97,6 +101,8 @@ export function aiSdkModel<TStreamText extends AiSdkStreamText>(
     readonly providerOptions?: ProviderData;
   };
   const id = typeof model === 'string' ? model : model.modelId;
+
+  const toSdkFile = toolFileFor(model, jsonSchema);
 
   return {
     id,
@@ -112,7 +118,7 @@ export function aiSdkModel<TStreamText extends AiSdkStreamText>(
           ...settings,
           ...quietSettings(settings),
           model,
-          ...toSdkRequest(request, settings.providerOptions, jsonSchema),
+          ...toSdkRequest(request, settings.providerOptions, jsonSchema, toSdkFile),
           abortSignal: call.signal,
           maxRetries: 0,
         });
@@ -136,11 +142,12 @@ function toSdkRequest(
   request: ModelRequest,
   defaults: ProviderData | undefined,
   jsonSchema: (schema: ToolJsonSchema['parameters']) => unknown,
+  toSdkFile: ToSdkFile,
 ): object {
   const { system, messages, tools = [], toolChoice, maxOutputTokens, temperature } = request;
   return {
     ...(system === undefined ? {} : { system: wholeCharacters(system) }),
-    messages: messages.flatMap(toSdkMessage),
+    messages: messages.flatMap((message) => toSdkMessage(message, toSdkFile)),
     // Providers refuse a tool choice without tools.
     ...(tools.length === 0
       ? {}
@@ -180,14 +187,16 @@ function mergePerProvider(defaults: ProviderData = {}, own: ProviderData): Provi
 }
 
 /** One message as the SDK wants it, or none if there is nothing in it. */
-function toSdkMessage(message: ModelMessage): object[] {
+function toSdkMessage(message: ModelMessage, toSdkFile: ToSdkFile): object[] {
   const { role, content } = message;
   if (typeof content === 'string') {
     return role === 'assistant' && content === ''
       ? []
       : [{ role, content: wholeCharacters(content) }];
   }
-  if (role === 'tool') return [{ role, content: content.map(toSdkToolResult) }];
+  if (role === 'tool') {
+    return [{ role, content: content.map((result) => toSdkToolResult(result, toSdkFile)) }];
+  }
   const parts = content
     // Providers refuse empty texts.
     .filter((part) => part.type !== 'text' || part.text !== '' || part.providerData)
@@ -209,22 +218,28 @@ function toSdkPart(part: ModelText | ModelFile | ModelReasoning | ModelToolCall)
   return part; // reasoning is signed as it is
 }
 
-function toSdkToolResult({
-  type,
-  toolCallId,
-  toolName,
-  output,
-  isError,
-  providerData,
-}: ModelToolResult): object {
+function toSdkToolResult(
+  { type, toolCallId, toolName, output, content, isError, providerData }: ModelToolResult,
+  toSdkFile: ToSdkFile,
+): object {
+  const sdkOutput = () => {
+    if (content && !isError) {
+      const value = content.map((part) =>
+        part.type === 'file'
+          ? toSdkFile({ ...part, data: withoutDataUrl(part.data) })
+          : { type: part.type, text: wholeCharacters(part.text) },
+      );
+      return { type: 'content', value };
+    }
+    return typeof output === 'string'
+      ? { type: isError ? 'error-text' : 'text', value: wholeCharacters(output) }
+      : { type: isError ? 'error-json' : 'json', value: toJson(output) };
+  };
   return {
     type,
     toolCallId,
     toolName,
-    output:
-      typeof output === 'string'
-        ? { type: isError ? 'error-text' : 'text', value: wholeCharacters(output) }
-        : { type: isError ? 'error-json' : 'json', value: toJson(output) },
+    output: sdkOutput(),
     ...(providerData ? { providerOptions: providerData } : {}),
   };
 }

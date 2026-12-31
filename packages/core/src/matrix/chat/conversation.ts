@@ -21,6 +21,7 @@ import {
   RequestedApproval,
   Stopped,
   TaskFinished,
+  ToolContent,
   ToolFinished,
   UserMessage,
 } from './events.js';
@@ -73,6 +74,7 @@ const StepEntry = S.Struct({
       toolCallId: S.String,
       toolName: S.String,
       output: S.Unknown,
+      content: S.optional(ToolContent),
       isError: S.optional(S.Boolean),
       errorName: S.optional(S.String),
       refused: S.optional(S.Boolean),

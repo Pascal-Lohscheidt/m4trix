@@ -17,6 +17,7 @@ A [`LoopAgent`](../guides/loop-agent.md) does all of this. You bring the model a
 - **The name and the description are for the model.** By them it knows when to call the tool. Write the description as you would for a new colleague.
 - **The input and the output are schemas.** The model gets the input as JSON Schema. What does not fit never reaches your function.
 - **`.dependsOn(Orders)`** says what the tool needs from outside, as a [layer](layers.md). So a test can give it something else.
+- **It can show the model a picture** or a PDF, with [`Tool.result`](../api-reference/tools.md#show-the-model-a-file).
 
 Pass it to a loop agent, and ask something:
 

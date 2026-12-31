@@ -1,4 +1,4 @@
-import type { ModelAssistantMessage } from '../model/chat-model.js';
+import type { ModelAssistantMessage, ModelFile, ModelToolContent } from '../model/chat-model.js';
 import { withoutReasoning } from '../model/reasoning.js';
 import { appNote } from './app-notes.js';
 import {
@@ -16,6 +16,8 @@ type Segment = Segments[number];
 type UserEntry = Extract<ConversationEntry, { kind: 'user' }>;
 type File = NonNullable<UserEntry['files']>[number];
 type LeftOut = NonNullable<SaidEntry['leftOut']>;
+type StepEntry = Extract<ConversationEntry, { kind: 'step' }>;
+type ToolResult = StepEntry['results'][number];
 
 /**
  * The conversation without what a provider would refuse all of it for: what an answer in it says was
@@ -36,12 +38,12 @@ export function withoutRefused(state: ConversationState): ConversationState {
 
 /**
  * What to try when a provider refuses the conversation: `state` without the files of earlier
- * messages, and without what the model thought after them. `undefined` when there are none.
+ * messages and calls, and without what the model thought after them. `undefined` when there are none.
  */
 export function withoutOlderFiles(state: ConversationState): ConversationState | undefined {
   const segments = leaveOut(state.segments, state.segments.length, 'files');
   const isLess = segments.some(
-    (segment, index) => segment.data.kind === 'user' && segment !== state.segments[index],
+    ({ data }, index) => filesIn(data) < filesIn((state.segments[index] as Segment).data),
   );
   return isLess ? { ...state, segments } : undefined;
 }
@@ -69,15 +71,22 @@ export const isEmpty = ({ content }: ModelAssistantMessage): boolean =>
 
 /**
  * `segments` without what the model thought before the one at `end`. With `files` also without the
- * files of all messages of users before it but the newest, which it is about. Then what it thought
- * before its newest calls stays: a model that does not take it back after that says so.
+ * files of all messages of users before it but the newest, which it is about, and without those that
+ * tools returned for all calls but the newest. Then what it thought before its newest calls stays: a
+ * model that does not take it back after that says so.
  */
 function leaveOut(segments: Segments, end: number, what: LeftOut): Segments {
-  const newest = lastIndex(segments.slice(0, end), ({ kind }) => kind === 'user');
+  const before = segments.slice(0, end);
+  const newest = lastIndex(before, ({ kind }) => kind === 'user');
   const calls = what === 'files' ? newestCalls(segments) : -1;
+  /** Those whose results the one at `end` is about. */
+  const read = newestCalls(before);
   return segments.map((segment, index) => {
     if (index >= end || index === calls) return segment;
-    if (segment.data.kind !== 'user') return withoutThoughts(segment);
+    if (segment.data.kind !== 'user') {
+      const isShown = what !== 'files' || index === read;
+      return withoutThoughts(isShown ? segment : withoutToolFiles(segment));
+    }
     return what === 'files' && index < newest ? withoutFiles(segment, segment.data) : segment;
   });
 }
@@ -91,8 +100,46 @@ export function withoutThoughts(segment: Segment): Segment {
 }
 
 /** What the model reads in place of a file. */
-export const noteFor = ({ filename, mediaType }: File): string =>
+export const noteFor = ({ filename, mediaType }: Pick<File, 'filename' | 'mediaType'>): string =>
   `(The file "${filename ?? mediaType}" was left out.)`;
+
+/**
+ * What the model gets in place of the output of a call; `undefined` where it gets the output. With a
+ * note for each file that is not there, or that is not `isSent`.
+ */
+export function shownContent(
+  { content, isError }: Pick<ToolResult, 'content' | 'isError'>,
+  isSent: (data: string) => boolean = () => true,
+): ModelToolContent | undefined {
+  if (!content || isError) return undefined;
+  const shown = content.flatMap((part): ModelToolContent => {
+    if (part.type === 'text') return part.text.trim() === '' ? [] : [part];
+    const { size: _, data, ...file } = part;
+    const isThere = data !== undefined && isSent(data);
+    return [isThere ? { ...file, data } : { type: 'text', text: noteFor(file) }];
+  });
+  return shown.length > 0 ? shown : undefined;
+}
+
+export const isFile = (part: { readonly type: string }): part is ModelFile => part.type === 'file';
+
+/** How many files the model gets with it. */
+export const filesIn = (data: ConversationEntry): number => {
+  if (data.kind === 'user') return data.files?.length ?? 0;
+  if (data.kind !== 'step') return 0;
+  return data.results.flatMap((result) => shownContent(result)?.filter(isFile) ?? []).length;
+};
+
+/** A segment with notes for the files that tools returned; the same one when there are none. */
+export function withoutToolFiles(segment: Segment): Segment {
+  const { id, data } = segment;
+  if (data.kind !== 'step' || filesIn(data) === 0) return segment;
+  const results = data.results.map((result) => {
+    const content = shownContent(result, () => false);
+    return content ? { ...result, content } : result;
+  });
+  return { id, data: { ...data, results } };
+}
 
 function withoutFiles(segment: Segment, { files = [], ...entry }: UserEntry): Segment {
   if (files.length === 0) return segment;

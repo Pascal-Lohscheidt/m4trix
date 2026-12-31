@@ -12,6 +12,7 @@ import {
   ToolOutputError,
   ToolTimeoutError,
 } from './tool-errors.js';
+import type { ToolResult } from './tool-result.js';
 import type { RunTraceScope, TraceRunType } from './tracing/network-tracer.js';
 import type { ValidationIssue } from './validation-issue.js';
 
@@ -698,6 +699,129 @@ describe('Tool executeForModel', () => {
         ReadonlyArray<{ readonly path: string; readonly message: string }> | undefined
       >();
     }
+  });
+});
+
+describe('Tool.result', () => {
+  const png = new Uint8Array([137, 80, 78, 71]);
+  const shoot = Tool.of({ name: 'shoot', description: 'Takes a picture of a page' })
+    .input(S.Struct({ url: S.String }))
+    .output(S.Struct({ width: S.Number, height: S.Number }));
+  const size = { width: 800, height: 600 };
+  const picture = { type: 'file', mediaType: 'image/png', data: png } as const;
+
+  test('shows the model something else than what the code gets', async () => {
+    const { scope, spans } = fakeTraceScope();
+    const bound = shoot
+      .define(async () =>
+        Tool.result({ output: size, content: [{ type: 'text', text: '800 × 600' }, picture] }),
+      )
+      .bind({ layers: {}, tracing: scope });
+
+    await expect(bound.execute({ url: '/' })).resolves.toEqual(size);
+    await expect(bound.executeForModel({ url: '/' })).resolves.toEqual({
+      ok: true,
+      output: size,
+      content: [
+        { type: 'text', text: '800 × 600' },
+        { type: 'file', mediaType: 'image/png', data: 'iVBORw==' },
+      ],
+    });
+    // A trace is no place for files.
+    const ends = [{ output: size, error: undefined }];
+    expect(spans).toMatchObject([{ ends }, { ends }]);
+  });
+
+  test('is only the output when there is nothing in its content', async () => {
+    const bound = shoot
+      .define(() => Tool.result({ output: size, content: [] }))
+      .bind({ layers: {} });
+
+    await expect(bound.executeForModel({ url: '/' })).resolves.toEqual({ ok: true, output: size });
+  });
+
+  test('has its output checked as any other', async () => {
+    const bound = shoot
+      .define(() => Tool.result({ output: { width: '800' } as never, content: [picture] }))
+      .bind({ layers: {} });
+
+    await expect(bound.execute({ url: '/' })).rejects.toBeInstanceOf(ToolOutputError);
+    await expect(bound.executeForModel({ url: '/' })).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'invalid_output' },
+    });
+  });
+
+  test('says what is wrong with its content', async () => {
+    const bound = shoot
+      .define(() =>
+        Tool.result({ output: size, content: [{ ...picture, data: 'https://example.com/a.png' }] }),
+      )
+      .bind({ layers: {} });
+
+    await expect(bound.execute({ url: '/' })).rejects.toMatchObject({
+      name: 'ToolOutputError',
+      issues: [{ path: 'content[0].data', message: expect.stringContaining('got a URL') }],
+    });
+  });
+
+  test('may come from a tool with a JSON Schema, and from a retried or timed one', async () => {
+    const parameters = { type: 'object', properties: {} } as const;
+    const json = Tool.fromJsonSchema({
+      name: 'shoot',
+      description: 'Takes a picture',
+      parameters,
+      execute: () => Tool.result({ output: 'ok', content: [picture] }),
+    });
+    let calls = 0;
+    const retried = shoot
+      .retry({ times: 1 })
+      .timeout('1 second')
+      .define(() => {
+        if (++calls === 1) throw new Error('busy');
+        return Tool.result({ output: size, content: [picture] });
+      });
+
+    for (const tool of [json, retried]) {
+      await expect(tool.bind({ layers: {} }).executeForModel({ url: '/' })).resolves.toMatchObject({
+        ok: true,
+        content: [{ type: 'file', data: 'iVBORw==' }],
+      });
+    }
+  });
+
+  test('has the type of its output, and nothing of its content', () => {
+    const declared = shoot.define(() => Tool.result({ output: size, content: [picture] }));
+    type Size = { readonly width: number; readonly height: number };
+    expectTypeOf(declared.bind({ layers: {} }).execute).returns.resolves.toEqualTypeOf<Size>();
+    expectTypeOf(Tool.result({ output: 1, content: [] })).toEqualTypeOf<ToolResult<number>>();
+
+    const open = Tool.of({ name: 'open', description: 'Has no .output()' });
+    const content = [picture];
+    const executeOf = <T>(tool: ToolDefinition<unknown, T>) => tool.bind({ layers: {} }).execute;
+    const free = open.define(async () => Tool.result({ output: 'ok', content }));
+    expectTypeOf(executeOf(free)).returns.resolves.toEqualTypeOf<string>();
+    const some = open.define(() => (png.length > 4 ? Tool.result({ output: 1, content }) : 2));
+    expectTypeOf(executeOf(some)).returns.resolves.toEqualTypeOf<number>();
+    // Objects that only look like one are outputs, as they always were.
+    const alike = open.define(() => ({ output: 1, content }));
+    expectTypeOf(executeOf(alike)).returns.resolves.toEqualTypeOf<{
+      output: number;
+      content: Array<typeof picture>;
+    }>();
+    const half = open.define(async () => ({ output: 1, ok: true }));
+    expectTypeOf(executeOf(half)).returns.resolves.toEqualTypeOf<{ output: number; ok: boolean }>();
+
+    // One way with a file, one without.
+    shoot.define(({ input }) =>
+      input.url === '/' ? Tool.result({ output: size, content: [picture] }) : size,
+    );
+    // @ts-expect-error the output is not the declared one
+    shoot.define(() => Tool.result({ output: { width: '800' }, content: [] }));
+    // @ts-expect-error a file needs its media type
+    Tool.result({ output: 1, content: [{ type: 'file', data: png }] });
+    // @ts-expect-error without content, return the output itself
+    Tool.result({ output: 1 });
   });
 });
 

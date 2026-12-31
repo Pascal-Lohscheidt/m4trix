@@ -10,6 +10,7 @@ export type {
   ChatMessage,
   ChatReasoningPart,
   ChatTextPart,
+  ChatToolFilePart,
   ChatToolPart,
   ChatUserMessage,
 } from '../matrix/chat/chat-message.js';

@@ -123,6 +123,15 @@ export type ChatTextPart = {
     readonly streaming?: true;
 };
 
+// @public
+export type ChatToolFilePart = {
+    readonly type: 'file';
+    readonly mediaType: string;
+    readonly filename?: string;
+    readonly size?: number;
+    readonly data?: string;
+};
+
 // @public (undocumented)
 export type ChatToolPart = {
     readonly type: 'tool-call';
@@ -132,6 +141,7 @@ export type ChatToolPart = {
     readonly input: unknown;
     readonly state: 'running' | 'done' | 'failed' | 'awaiting-approval' | 'approved' | 'refused' | 'outcome-unknown';
     readonly output?: unknown;
+    readonly content?: ReadonlyArray<Pick<ChatTextPart, 'type' | 'text'> | ChatToolFilePart>;
     readonly background?: 'running' | 'done' | 'failed';
     readonly approved?: boolean;
     readonly reason?: string;

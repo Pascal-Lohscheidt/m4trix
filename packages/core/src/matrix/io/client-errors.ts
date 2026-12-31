@@ -5,7 +5,9 @@ import {
   RunLifecycleEvent,
   type SerializedRunError,
 } from '../agent-network/run-lifecycle.js';
+import { sizeOfBase64 } from '../base64.js';
 import { ChatEventName } from '../chat/event-names.js';
+import type { ToolContent } from '../chat/events.js';
 import type { NetworkLogger } from '../logger.js';
 import { describeCause } from '../tool-errors.js';
 
@@ -65,6 +67,8 @@ export type ClientView = {
   readonly errorMessage?: (failure: ClientFailure) => string;
   /** Whether it gets the events of child runs. */
   readonly children?: boolean;
+  /** Whether it gets the files that tools returned, and not only what files there are. */
+  readonly toolFiles?: boolean;
 };
 
 /**
@@ -73,7 +77,7 @@ export type ClientView = {
  */
 export function tellClient(
   envelope: Envelope,
-  { errorMessage = messageByDefault, children = false }: ClientView = {},
+  { errorMessage = messageByDefault, children = false, toolFiles }: ClientView = {},
 ): Envelope {
   const told = <E extends Omit<SerializedRunError, 'kind'>>(
     error: E,
@@ -108,7 +112,7 @@ export function tellClient(
       };
     }
     default:
-      return tellResult(envelope, errorMessage);
+      return tellResult(envelope, { errorMessage, toolFiles });
   }
 }
 
@@ -117,6 +121,7 @@ type ToolOutcome = {
   readonly toolName: string;
   readonly output: unknown;
   readonly errorName?: string;
+  readonly content?: typeof ToolContent.Type;
 };
 
 const outcomes: ReadonlySet<string> = new Set([
@@ -124,16 +129,32 @@ const outcomes: ReadonlySet<string> = new Set([
   ChatEventName.taskFinished,
 ]);
 
-/** `event`, without the text of an error that a tool threw, if it has the result of one. */
+/**
+ * `event`, if it has the result of a tool: without the text of an error that the tool threw, and with
+ * the size of each file in place of what is in it.
+ */
 export function tellResult<E extends { readonly name: string; readonly payload?: unknown }>(
   event: E,
-  errorMessage = messageByDefault,
+  { errorMessage = messageByDefault, toolFiles = false }: Omit<ClientView, 'children'> = {},
 ): E {
   if (!outcomes.has(event.name)) return event;
-  const { toolName, output, errorName: name } = (event.payload ?? {}) as ToolOutcome;
-  if (name === undefined) return event;
-  const failure = { kind: 'tool-error', name, message: describeCause(output), toolName } as const;
-  return { ...event, payload: { ...(event.payload as object), output: errorMessage(failure) } };
+  const { toolName, output, errorName: name, content } = (event.payload ?? {}) as ToolOutcome;
+  const told: { output?: unknown; content?: unknown } = {};
+  if (name !== undefined) {
+    const message = describeCause(output);
+    told.output = errorMessage({ kind: 'tool-error', name, message, toolName });
+  }
+  if (content && !toolFiles) told.content = content.map(sizeOnly);
+  return Object.keys(told).length === 0
+    ? event
+    : { ...event, payload: { ...(event.payload as object), ...told } };
+}
+
+function sizeOnly(part: (typeof ToolContent.Type)[number]): (typeof ToolContent.Type)[number] {
+  if (part.type !== 'file' || part.data === undefined) return part;
+  const { data, ...file } = part;
+  // An agent of your own may have stored a URL.
+  return { ...file, ...(!data.includes(':') && { size: sizeOfBase64(data) }) };
 }
 
 function withoutContext<T extends RunMeta>(payload: T, isShown: boolean): T | Omit<T, 'contextId'> {

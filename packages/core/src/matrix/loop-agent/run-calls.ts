@@ -3,8 +3,9 @@ import { ToolFinished, ToolStarted } from '../chat/events.js';
 import type { BoundTool } from '../tool.js';
 import type { LoopRun } from './loop-run.js';
 import type { PendingCall } from './next-step.js';
-import type { LoopAgentContext, LoopConfig, LoopToolResult } from './options.js';
+import type { LoopAgentContext, LoopConfig } from './options.js';
 import {
+  type CallOutcome,
   cutOff,
   invalidJson,
   nobodyKnows,
@@ -103,7 +104,7 @@ function planApproved(
 ): Plan | undefined {
   if (!approved) return undefined;
   const { toolName, input } = approved;
-  const reply = (result: LoopToolResult): Plan => ({
+  const reply = (result: CallOutcome): Plan => ({
     kind: 'reply',
     toolName: call.toolName,
     result,
@@ -122,7 +123,7 @@ async function planFor(
   if (pending.hasBegun) return planAgain(config, ctx, tools, pending);
   const { call, isCutOff } = pending;
   const { toolCallId, toolName, input, invalidInput } = call;
-  const reply = (result: LoopToolResult): Plan => ({ kind: 'reply', toolName, result });
+  const reply = (result: CallOutcome): Plan => ({ kind: 'reply', toolName, result });
 
   if (isCutOff) return reply(cutOff());
   if (config.answerTool && toolName === ANSWER_TOOL_NAME) {

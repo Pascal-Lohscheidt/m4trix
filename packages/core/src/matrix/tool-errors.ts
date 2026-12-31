@@ -1,3 +1,4 @@
+import type { ModelToolContent } from './model/chat-model.js';
 import { isTagged } from './tagged.js';
 import { formatIssueList, type ValidationIssue } from './validation-issue.js';
 
@@ -135,7 +136,12 @@ export type ToolModelError = {
 
 /** Result of `executeForModel`: feed it back to the model as the tool result. */
 export type ToolModelResult<TOutput> =
-  | { readonly ok: true; readonly output: TOutput }
+  | {
+      readonly ok: true;
+      readonly output: TOutput;
+      /** What to show the model in place of `output`, if the tool returned that (`Tool.result`). */
+      readonly content?: ModelToolContent;
+    }
   | { readonly ok: false; readonly error: ToolModelError };
 
 const answers = new WeakSet<Error>();

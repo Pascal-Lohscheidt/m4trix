@@ -254,10 +254,12 @@ function createExposedStream(input: {
   errorMessage: (failure: ClientFailure) => string;
   /** Whether the client gets the events of child runs. */
   children: boolean;
+  toolFiles: boolean | undefined;
 }): ExposedStream {
   const { live, toWire = (envelope) => envelope, signal, runId, replay = [], seen } = input;
-  const { startId, errorMessage, children } = input;
-  const told = (envelope: Envelope): Envelope => tellClient(envelope, { errorMessage, children });
+  const { startId, errorMessage, children, toolFiles } = input;
+  const told = (envelope: Envelope): Envelope =>
+    tellClient(envelope, { errorMessage, children, toolFiles });
 
   const stream: ExposedStream = {
     ...(startId !== undefined && { startId }),
@@ -341,6 +343,7 @@ export function createInteractiveStream<
       guardNetworkTracer(options.networkTracer, tracerFailureLogger(logger)),
   };
   const errorMessage = safeErrorMessage(options.errorMessage, logger);
+  const { toolFiles } = options;
   const layers = options.layers as Record<string, unknown> | undefined;
   // An app has its layers.
   if (!app) assertLayersProvided(network.getDependencyLayers(), layers);
@@ -670,7 +673,7 @@ export function createInteractiveStream<
         }
         const [first] = firsts;
         isStreaming = starts.length > 0;
-        const common = { signal, errorMessage, children };
+        const common = { signal, errorMessage, children, toolFiles };
         if (first) {
           const ofFirst = yield* streamOfFirst(first, principal);
           const stream = createExposedStream({ ...common, ...ofFirst });
@@ -875,7 +878,7 @@ export function createInteractiveStream<
         children,
       });
 
-    const common = { signal: signalOf(req), errorMessage, children };
+    const common = { signal: signalOf(req), errorMessage, children, toolFiles };
 
     const program = Effect.gen(function* () {
       const registry = network.getRunRegistry();
@@ -1035,6 +1038,7 @@ export function createInteractiveStream<
       carries,
       children,
       errorMessage,
+      toolFiles,
     }),
     ...createInboundPublisher({
       plane: app?.plane,

@@ -224,7 +224,7 @@ export function chatEndpoint<TDeps extends LayerDef = never>(
       running,
       /** Events as the page gets them, which has no stream here that would see to it. */
       told: (events: ReadonlyArray<Envelope>) =>
-        events.map((event) => tellClient(event, { errorMessage })),
+        events.map((event) => tellClient(event, { errorMessage, toolFiles: stream.toolFiles })),
       streamRun: endpoint.handler(),
       streamChat: endpoint.conversationHandler(),
     };

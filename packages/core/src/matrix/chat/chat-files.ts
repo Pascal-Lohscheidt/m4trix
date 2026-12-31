@@ -1,3 +1,4 @@
+import { base64Of } from '../base64.js';
 import { ChatError } from './chat-error.js';
 import type { ChatFile } from './page-events.js';
 
@@ -13,13 +14,8 @@ export async function readFiles(files: ReadonlyArray<Blob | ChatFile>): Promise<
 }
 
 async function readFile(file: Blob & { readonly name?: string }): Promise<ChatFile> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = '';
-  for (let at = 0; at < bytes.length; at += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  }
   return {
-    data: btoa(binary),
+    data: base64Of(new Uint8Array(await file.arrayBuffer())),
     mediaType: file.type || 'application/octet-stream',
     ...(file.name && { filename: file.name }),
   };

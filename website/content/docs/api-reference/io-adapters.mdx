@@ -38,6 +38,7 @@ All are optional.
 | `idleTimeout`, `maxDuration`, `maxDepth`, `maxEvents`, `maxRuns`, `maxTokens`, `maxCostUsd` | those of the app or the network | [Limits](../guides/error-handling-observability.md#run-limits-usage-and-budgets) for the runs of this endpoint |
 | `maxBodyBytes` | `10_000_000` | How many bytes the body of a request may have, 10 MB by default. A larger one gets a [413](#request-validation). `Infinity` for no limit |
 | `errorMessage` | a general sentence for errors of agents, of tools, of the store and of the stream | What the client reads as `error.message`, and in place of an error that a tool threw: `({ kind, name, message, agentId, toolName }) => string`. See [What the client sees](../guides/error-handling-observability.md#what-the-client-sees) |
+| `toolFiles` | `false` | For a chat: whether clients get what is in the [files that tools have shown the model](../guides/loop-agent.md#files-of-tools), or only what files there are |
 | `layers` | | Only for `network.expose` |
 | `networkTracer`, `tracingLayer` | those of the network | [Traces](../guides/observability.md#traces), for `network.expose`. With an app, set them on the network |
 

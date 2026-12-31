@@ -73,6 +73,18 @@ export function brokenRules(messages: ReadonlyArray<ModelMessage>): string[] {
         }
       }
     }
+    if (message.role === 'tool') {
+      for (const { content } of message.content) {
+        if (content?.length === 0) refuse(index, 'a result with nothing in it');
+        for (const part of content ?? []) {
+          if (part.type === 'text' && part.text.trim() === '') refuse(index, 'empty text');
+          if (part.type === 'file' && !isInlineFile(part.data ?? '')) {
+            refuse(index, 'a file of a tool that is not there');
+          }
+          if ('size' in part) refuse(index, 'a field nobody knows');
+        }
+      }
+    }
     const open = before?.role === 'assistant' ? callsOf(before) : [];
     const answered = message.role === 'tool' ? message.content : [];
     if (message.role === 'tool' && open.length === 0) refuse(index, 'results nobody asked for');

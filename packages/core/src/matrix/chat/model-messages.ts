@@ -18,7 +18,7 @@ import {
   type StoredToolCall,
   toolCallsOf,
 } from './conversation.js';
-import { isEmpty, noteFor, withoutRefused } from './left-out.js';
+import { isEmpty, noteFor, shownContent, withoutRefused } from './left-out.js';
 
 export type ModelMessagesOptions = {
   /**
@@ -57,8 +57,9 @@ const TASK_CHARACTERS = 200;
  * the app. What a user wrote in the same words is quoted.
  *
  * Left out is what a provider would refuse all of it for: a file whose URL is not allowed, or that
- * two turns in a row failed on; what an answer says was `leftOut` before it; and a turn that the
- * model declined to answer (`stopped: 'content-filter'`), of which a note remains.
+ * two turns in a row failed on, whether a user or a tool has brought it; what an answer says was
+ * `leftOut` before it; and a turn that the model declined to answer (`stopped: 'content-filter'`), of
+ * which a note remains.
  *
  * They end with an assistant message when the conversation does; add what the user says next.
  */
@@ -98,7 +99,7 @@ export function renderMessages(
     const message = sendableAnswer(entry, callIds);
     if (message) {
       add(rendered, { message, ...(entry.tokens === undefined ? {} : { tokens: entry.tokens }) });
-      const results = resultsOf(entry, message);
+      const results = resultsOf(entry, message, !failedTwice(entries, index));
       if (results.length > 0) rendered.push({ message: { role: 'tool', content: results } });
     }
     if (entry.kind === 'step' && entry.followUp !== undefined) {
@@ -142,12 +143,12 @@ function withPlainText(message: ModelMessage): ModelMessage {
 const isInline = (data: string): boolean => /^data:/i.test(data) || !data.includes(':');
 
 /**
- * Whether two later turns in a row began without any answer since this message. Then its files may
- * be what the model fails on, and would be in every request to come.
+ * Whether two later turns in a row began without any answer since this entry. Then its files may be
+ * what the model fails on, and would be in every request to come.
  */
 function failedTwice(entries: ReadonlyArray<ConversationEntry>, index: number): boolean {
-  const runs = new Set<string>();
-  for (const entry of entries.slice(index)) {
+  const runs = new Set([(entries[index] as ConversationEntry).runId]);
+  for (const entry of entries.slice(index + 1)) {
     if (isSaid(entry)) break;
     if (entry.kind === 'user') runs.add(entry.runId);
   }
@@ -236,22 +237,35 @@ function uniqueCallId(id: string, taken: Set<string>): string {
   return unique;
 }
 
-/** One result for each call of `sent`, which is the entry's message as it is sent. */
-function resultsOf(entry: SaidEntry, sent: ModelAssistantMessage): ModelToolResult[] {
+/**
+ * One result for each call of `sent`, which is the entry's message as it is sent. Files behind a URL
+ * stay out: nobody has said yet whether they may go to the model.
+ */
+function resultsOf(
+  entry: SaidEntry,
+  sent: ModelAssistantMessage,
+  hasFiles: boolean,
+): ModelToolResult[] {
   const calls = toolCallsOf(entry.message);
   return toolCallsOf(sent).map(({ toolCallId, toolName }, index) => {
-    const { output, isError } = resultOf(entry, calls[index]?.toolCallId);
+    const outcome = resultOf(entry, calls[index]?.toolCallId);
+    const { output, isError } = outcome;
+    const content = shownContent(outcome, (data) => hasFiles && isInline(data));
     return {
       type: 'tool-result',
       toolCallId,
       toolName,
       output,
+      ...(content ? { content } : {}),
       ...(isError ? { isError } : {}),
     };
   });
 }
 
-type Outcome = { readonly output: unknown; readonly isError?: boolean };
+type Outcome = Pick<
+  Extract<SaidEntry, { kind: 'step' }>['results'][number],
+  'output' | 'content' | 'isError'
+>;
 
 const failure = (output: string): Outcome => ({ output, isError: true });
 

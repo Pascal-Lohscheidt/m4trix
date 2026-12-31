@@ -77,6 +77,7 @@ describe('runtime support (Node 20+, Edge)', () => {
       'src/chat/index.ts',
       'src/matrix/agent-network/child-context.ts',
       'src/matrix/agent-network/same-json.ts',
+      'src/matrix/base64.ts',
       'src/matrix/chat/apply-chat-event.ts',
       'src/matrix/chat/chat-error.ts',
       'src/matrix/chat/chat-files.ts',
@@ -108,10 +109,10 @@ describe('runtime support (Node 20+, Edge)', () => {
     // that may come in place of an answer: a login page, or the 500 of a proxy. 0.2 kB are for a
     // decision when somebody else was first, and 0.25 kB for a run that another server goes on with.
     // As much is for a message that waits on another server than the one that the page listens to,
-    // and 50 bytes for a call that nobody knows the result of.
+    // 50 bytes for a call that nobody knows the result of, and 25 for the files that a tool returned.
     // Think twice before you raise it.
     const code = outputFiles[0]?.contents ?? new Uint8Array();
-    expect(code.length).toBeLessThan(28_900);
+    expect(code.length).toBeLessThan(28_950);
     expect(gzipSync(code).length).toBeLessThan(11_450);
   });
 

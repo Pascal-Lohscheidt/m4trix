@@ -70,6 +70,7 @@ For tools, pass `tools: tools.toJsonSchemas()` and look at `toolCalls`:
 - **Answer every call** with a `tool-result` in one `tool` message right after the assistant's. Providers refuse a conversation with an open call.
 - **Check `invalidInput` first.** It is set, and `input` is not, when the model wrote something that is not JSON. Answer such a call with `isError: true` and say so; the model then tries again.
 - **`input` is not validated yet.** `executeForModel()` of a tool does that.
+- **A picture or a PDF** goes into the `content` of the `tool-result`, next to its `output`. The model gets the `content` then. `executeForModel()` has one when the tool [shows a file](../api-reference/tools.md#show-the-model-a-file).
 
 ## Retry and fallback
 
@@ -129,4 +130,4 @@ For a demo, give it a function instead. It gets each request and returns the tur
 
 ## Other SDKs
 
-Without the AI SDK, write the `ChatModel` yourself: an `id`, and a `stream(request, { signal })` that yields `text-delta`, `reasoning-delta` and `tool-call` parts and ends with a `finish`. Let errors through with their HTTP `status` and `headers`, as `openai` and `@anthropic-ai/sdk` throw them, turn off the SDK's own retries (`maxRetries: 0`), and `withRetry` knows what to do.
+Without the AI SDK, write the `ChatModel` yourself: an `id`, and a `stream(request, { signal })` that yields `text-delta`, `reasoning-delta` and `tool-call` parts and ends with a `finish`. Let errors through with their HTTP `status` and `headers`, as `openai` and `@anthropic-ai/sdk` throw them, turn off the SDK's own retries (`maxRetries: 0`), and `withRetry` knows what to do. A `tool-result` with `content` wants that sent in place of its `output`. When your model takes no files there, send the `output`.

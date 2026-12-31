@@ -3,6 +3,7 @@
  * everything else in `ai-sdk-model.ts` is the same for them.
  */
 import type { UsageReport } from '../usage.js';
+import type { ModelFile } from './chat-model.js';
 
 /** A part of the SDK's stream: `type`, and fields that depend on it. */
 export type AiSdkPart = { readonly type: string; readonly [key: string]: unknown };
@@ -99,3 +100,26 @@ const dropWarnings = (): TransformStream<AiSdkPart, AiSdkPart> =>
  */
 export const withoutDataUrl = (data: string): string =>
   /^data:[^,]*;base64,(.*)$/s.exec(data)?.[1] ?? data;
+
+/** A file in the result of a tool, as the SDK wants it: base64 as `data`. */
+export type ToSdkFile = (file: ModelFile) => object;
+
+/**
+ * Each version has another form for that, and refuses the request for one that it does not know. No
+ * version says which it is. But the schemas of 5 have a mark that later ones do not have, and models
+ * of a newer kind than `v3` need 7. Any other model works with 6 and with 7, and so does `file-data`:
+ * 7 calls it deprecated, in a warning.
+ */
+export function toolFileFor(model: unknown, jsonSchema: (schema: never) => unknown): ToSdkFile {
+  const schema = jsonSchema({ type: 'object', properties: {} } as never);
+  if (isObject(schema) && Symbol.for('vercel.ai.validator') in schema) {
+    return ({ data, mediaType }) => ({ type: 'media', data, mediaType });
+  }
+  const kind = isObject(model) ? model.specificationVersion : undefined;
+  const isNewest = typeof kind === 'string' && kind !== 'v2' && kind !== 'v3';
+  return ({ data, mediaType, filename }) => ({
+    ...(isNewest ? { type: 'file', data: { type: 'data', data } } : { type: 'file-data', data }),
+    mediaType,
+    ...(filename === undefined ? {} : { filename }),
+  });
+}

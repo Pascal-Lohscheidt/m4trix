@@ -12,6 +12,8 @@ export type ChatMessagesOptions = {
    * sentence without it. For a screen that only you see: `({ message }) => message`.
    */
   readonly errorMessage?: (failure: ClientFailure) => string;
+  /** Whether the page gets the files that tools returned, as in `registerSSEStream`. */
+  readonly toolFiles?: boolean;
 };
 
 /**
@@ -20,10 +22,10 @@ export type ChatMessagesOptions = {
  */
 export function chatMessages(
   { segments }: ConversationState,
-  { errorMessage }: ChatMessagesOptions = {},
+  options: ChatMessagesOptions = {},
 ): ReadonlyArray<ChatMessage> {
   const events = segments.flatMap(({ id, data }) => eventsOf(id, data));
-  return foldChatEvents(events.map((event) => tellResult(event, errorMessage)));
+  return foldChatEvents(events.map((event) => tellResult(event, options)));
 }
 
 /** The events an entry was folded from: so there is one place that says how a chat looks. */

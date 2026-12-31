@@ -174,6 +174,7 @@ export type {
   ChatMessage,
   ChatReasoningPart,
   ChatTextPart,
+  ChatToolFilePart,
   ChatToolPart,
   ChatUserMessage,
 } from './chat/chat-message.js';
@@ -361,6 +362,7 @@ export type {
   ModelTextDelta,
   ModelToolCall,
   ModelToolChoice,
+  ModelToolContent,
   ModelToolMessage,
   ModelToolResult,
   ModelUserMessage,
@@ -413,6 +415,7 @@ export {
   toAnthropicTools,
   toOpenAITools,
 } from './tool-formatters.js';
+export type { ToolContent, ToolContentPart, ToolResult, ToolReturn } from './tool-result.js';
 export type { ToolSource, ToolSourceContext } from './tool-source.js';
 export {
   type CodeSandbox,

@@ -2,6 +2,7 @@ import { JsonSchema, Schema as S, SchemaRepresentation } from 'effect';
 import type { ToolApprovalContext, ToolExecutionContext } from '../tool.js';
 import { describeCause, ToolDefinitionError } from '../tool-errors.js';
 import type { ToolJsonSchema } from '../tool-formatters.js';
+import type { ToolReturn } from '../tool-result.js';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -17,7 +18,7 @@ export type JsonSchemaToolOptions<TOutput = unknown> = {
   /** Runs the tool. `input` is what the model sent, checked as {@link Tool.fromJsonSchema} says. */
   readonly execute: (
     ctx: ToolExecutionContext<Record<string, unknown>, object>,
-  ) => TOutput | Promise<TOutput>;
+  ) => ToolReturn<TOutput> | Promise<ToolReturn<TOutput>>;
   /** Whether a call runs only when someone says yes: see {@link Tool.needsApproval}. */
   readonly needsApproval?:
     | boolean
