@@ -322,7 +322,8 @@ const tracer = Tracer.from(traceStore, {
   (`gpt-4o` covers `gpt-4o-2024-08-06`).
 - **Automatic agent context & `nameByAgent`.** The tracer resolves each run's owning agent onto
   `run.agent` (`TraceAgentRef`: `{ name, runId }`):
-  - **Tier 1 (explicit, nearest ancestor first):** nearest ancestor with `type: "agent"`, or
+  - **Tier 1 (explicit, nearest ancestor first):** the run itself when its own `metadata.agent`
+    differs from the one it would inherit, else the nearest ancestor with `type: "agent"`, or
     `metadata.agent` resolved back to the originating ancestor that set it (or `run.metadata.agent`
     directly on leaf spans: `llm`, `chat_model`, `tool`, `retriever`, `embedding`, `prompt`,
     `parser`).

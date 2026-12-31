@@ -85,8 +85,9 @@ export function isLangGraphGraphSerialized(extra?: Record<string, unknown>): boo
  * Resolves the owning agent for `run` given its ancestor chain ordered nearest-to-farthest
  * (`[parent, grandparent, ..., root]`).
  *
- * Tier 1 (explicit): nearest ancestor with `type === 'agent'` or `metadata.agent` (resolved to its
- * originating ancestor), or `run.metadata.agent` on leaf spans.
+ * Tier 1 (explicit): the run itself when it was renamed, i.e. its own `metadata.agent` differs from
+ * the one it would have inherited; else the nearest ancestor with `type === 'agent'` or
+ * `metadata.agent` (resolved to its originating ancestor), or `run.metadata.agent` on leaf spans.
  * Tier 2 (fallback): nearest LangGraph graph ancestor with a meaningful name (or the mounting
  * chain node when an unnamed `'LangGraph'` subgraph is mounted as a node).
  */
@@ -95,37 +96,14 @@ export function resolveAgentFromAncestors(
   ancestors: readonly AgentCandidateRun[],
   options?: { graphRunIds?: ReadonlySet<string> },
 ): TraceAgentRef | undefined {
-  // Tier 1: Explicit rules (Rule 1: type === 'agent', Rule 2: metadata.agent), nearest-first.
-  for (let i = 0; i < ancestors.length; i += 1) {
-    const anc = ancestors[i];
-    if (!anc) continue;
-
-    if (anc.type === 'agent') {
-      const name = anc.name.trim();
-      if (name) {
-        return { name, runId: anc.runId };
-      }
-    }
-
-    const ancMetaAgent = readNonEmptyString(anc.metadata?.agent);
-    if (ancMetaAgent) {
-      let origin = anc;
-      for (let j = i + 1; j < ancestors.length; j += 1) {
-        const next = ancestors[j];
-        if (next && readNonEmptyString(next.metadata?.agent) === ancMetaAgent) {
-          origin = next;
-        } else {
-          break;
-        }
-      }
-      return { name: ancMetaAgent, runId: origin.runId };
-    }
+  // Tier 1: explicit rules.
+  const own = run.type === 'agent' ? undefined : readNonEmptyString(run.metadata?.agent);
+  const inherited = explicitAgentOf(ancestors);
+  if (own && own !== inherited?.name && isRenamed(own, ancestors)) {
+    return { name: own, runId: run.runId };
   }
-
-  const runMetaAgent = readNonEmptyString(run.metadata?.agent);
-  if (runMetaAgent && run.type !== 'agent' && LEAF_SPAN_TYPES.has(run.type)) {
-    return { name: runMetaAgent, runId: run.runId };
-  }
+  if (inherited) return inherited;
+  if (own && LEAF_SPAN_TYPES.has(run.type)) return { name: own, runId: run.runId };
 
   // Tier 2: LangGraph graph fallback (Rule 3), nearest-first.
   for (let i = 0; i < ancestors.length; i += 1) {
@@ -223,6 +201,39 @@ export function nameByAgent(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/** The nearest ancestor with `type === 'agent'` (Rule 1) or `metadata.agent` (Rule 2). */
+function explicitAgentOf(ancestors: readonly AgentCandidateRun[]): TraceAgentRef | undefined {
+  for (const [i, anc] of ancestors.entries()) {
+    if (anc.type === 'agent') {
+      const name = anc.name.trim();
+      if (name) return { name, runId: anc.runId };
+    }
+
+    const agent = readNonEmptyString(anc.metadata?.agent);
+    if (!agent) continue;
+    let origin = anc;
+    for (const next of ancestors.slice(i + 1)) {
+      if (readNonEmptyString(next.metadata?.agent) !== agent) break;
+      origin = next;
+    }
+    return { name: agent, runId: origin.runId };
+  }
+  return undefined;
+}
+
+/**
+ * LangChain copies `metadata` down to every child run, so a name other than the one that the nearest
+ * ancestor with a `metadata.agent` has was given on purpose, at that call. Without such an ancestor
+ * there is nothing that it replaces.
+ */
+function isRenamed(own: string, ancestors: readonly AgentCandidateRun[]): boolean {
+  for (const anc of ancestors) {
+    const agent = readNonEmptyString(anc.metadata?.agent);
+    if (agent) return agent !== own;
+  }
+  return false;
+}
 
 function readNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;

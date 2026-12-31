@@ -1,6 +1,7 @@
 import { AIMessage } from '@langchain/core/messages';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  extractModelCall,
   nameByAgent,
   priceTable,
   type RunNameContext,
@@ -13,6 +14,7 @@ import {
   tracerLabelHistoryId,
 } from './index.js';
 import { recordingTraceStore } from './testing/recording-stores.js';
+import type { TraceRun } from './types.js';
 
 function setup(options: TracerOptions = {}) {
   const store = recordingTraceStore();
@@ -558,5 +560,48 @@ describe('Tracer run API', () => {
       metadata: { langgraph_node: 'synthesize' },
     });
     expect(modelCtx?.agent).toEqual({ name: 'researcher', runId: 'graph-1' });
+  });
+
+  it('gives a renamed model call the same agent in its live name and in its export', async () => {
+    const { tracer, structure } = setup({ nameRun: nameByAgent() });
+    const lead = tracer.startRun({
+      ...{ runId: 'lead', type: 'chain', name: 'lead' },
+      metadata: { agent: 'lead' },
+    });
+    const tool = tracer.startRun({
+      ...{ runId: 'tool', type: 'tool', name: 'transcribe_page', parentRunId: lead.runId },
+      metadata: { agent: 'lead' },
+    });
+    const model = (runId: string, agent: string) =>
+      tracer.startRun({
+        ...{ runId, type: 'chat_model', name: 'ChatBedrockConverse', parentRunId: tool.runId },
+        metadata: { agent },
+      });
+    const renamed = model('renamed', 'page-transcriber');
+    const inheriting = model('inheriting', 'lead');
+    for (const run of [renamed, inheriting, tool, lead]) await run.end();
+    await tracer.flush();
+
+    const runs = ['lead', 'tool', 'renamed', 'inheriting'].map(
+      (runId) => structure.run(runId) as TraceRun,
+    );
+    const expected = {
+      renamed: { name: 'page-transcriber', runId: 'renamed' },
+      inheriting: { name: 'lead', runId: 'lead' },
+    };
+    const trace = structure.trace(runs[0]?.traceId as string);
+    if (!trace) throw new Error('The trace was not recorded');
+    for (const [runId, agent] of Object.entries(expected)) {
+      expect(structure.run(runId)).toMatchObject({
+        name: `${agent.name} · ChatBedrockConverse`,
+        agent,
+      });
+      const store = { getJson: () => Promise.reject(new Error('there is no payload')) };
+      // As it was recorded, and as an older version left it, without its agent.
+      for (const stored of [runs, runs.map(({ agent: _, ...run }) => run)]) {
+        const call = await extractModelCall({ trace, runs: stored }, runId, store);
+        expect(call.agent).toEqual(agent);
+      }
+    }
   });
 });

@@ -93,6 +93,7 @@ Use `projectId` to scope viewer queries, DynamoDB project indexes, and per-proje
 In multi-agent graphs and sub-agent pipelines, individual `llm` / `chat_model` or `tool` runs often share generic names like `ChatBedrockConverse` or `ChatOpenAI`. The tracer automatically detects each run's owning agent and stores it on `TraceRun.agent` (`TraceAgentRef`: `{ name, runId }`):
 
 - **Tier 1 (explicit, nearest ancestor first)**:
+  - The run itself, when it was renamed: its own `metadata.agent` is another one than that of the nearest ancestor that has one. LangChain copies `metadata` down to every child run, so a different name was given on purpose, at that call. That also holds for a chain or a tool, which then owns what is under it.
   - The nearest ancestor with `type: 'agent'` (using that ancestor's `name` and `runId`).
   - The nearest ancestor with a non-empty `metadata.agent` string — traced back to the **originating ancestor** that introduced that `metadata.agent` value (or `run.metadata.agent` directly on leaf spans such as `llm`, `chat_model`, `tool`, `retriever`, `embedding`, `prompt`, and `parser`).
 - **Tier 2 (LangGraph fallback)**:

@@ -225,6 +225,70 @@ describe('resolveAgentFromAncestors', () => {
     expect(resolveAgentFromAncestors(agentRun, [plainRoot])).toBeUndefined();
   });
 
+  describe('with a metadata.agent of its own', () => {
+    const lead = makeCandidate({
+      runId: 'c-lead',
+      type: 'chain',
+      name: 'lead',
+      metadata: { agent: 'lead' },
+    });
+    const tool = makeCandidate({
+      runId: 't-1',
+      type: 'tool',
+      name: 'transcribe_page',
+      metadata: { agent: 'lead' },
+    });
+    const model = (agent: string) =>
+      makeCandidate({
+        runId: 'llm-1',
+        type: 'chat_model',
+        name: 'ChatBedrockConverse',
+        metadata: { agent },
+      });
+
+    it('is its own agent when it was renamed', () => {
+      expect(resolveAgentFromAncestors(model('page-transcriber'), [tool, lead])).toEqual({
+        name: 'page-transcriber',
+        runId: 'llm-1',
+      });
+    });
+
+    it('is of the ancestor that the name comes from when it only inherits it', () => {
+      const origin = { name: 'lead', runId: 'c-lead' };
+      expect(resolveAgentFromAncestors(model('lead'), [tool, lead])).toEqual(origin);
+      // Also when a run in between has no metadata.
+      const bare = makeCandidate({ runId: 'c-bare', type: 'chain', name: 'step' });
+      expect(resolveAgentFromAncestors(model('lead'), [bare, lead])).toEqual(origin);
+    });
+
+    it.each(['chain', 'tool'] as const)('a renamed %s owns what is under it', (type) => {
+      const renamed = makeCandidate({
+        runId: 'x-sub',
+        type,
+        name: 'transcribe',
+        metadata: { agent: 'page-transcriber' },
+      });
+      const sub = { name: 'page-transcriber', runId: 'x-sub' };
+      expect(resolveAgentFromAncestors(renamed, [tool, lead])).toEqual(sub);
+      expect(resolveAgentFromAncestors(model('page-transcriber'), [renamed, tool, lead])).toEqual(
+        sub,
+      );
+    });
+
+    it('stays with an agent run above it, unless it was renamed under that', () => {
+      const agentRun = makeCandidate({ runId: 'a-1', type: 'agent', name: 'Lead Agent' });
+      const ofRun = { name: 'Lead Agent', runId: 'a-1' };
+      expect(resolveAgentFromAncestors(model('lead'), [agentRun])).toEqual(ofRun);
+      expect(resolveAgentFromAncestors(model('lead'), [agentRun, lead])).toEqual(ofRun);
+      expect(resolveAgentFromAncestors(model('page-transcriber'), [agentRun, lead])).toEqual({
+        name: 'page-transcriber',
+        runId: 'llm-1',
+      });
+      // The agent run has that name already.
+      expect(resolveAgentFromAncestors(model('Lead Agent'), [agentRun, lead])).toEqual(ofRun);
+    });
+  });
+
   it('prefers Tier 1 explicit rules over nearer Tier 2 LangGraph graphs', () => {
     const explicitOuter = makeCandidate({
       runId: 'a-outer',
